@@ -1,265 +1,352 @@
-'use client'
-
-import { useCallback, useEffect, useState } from 'react'
-import Link from 'next/link'
-import { useParams, useRouter } from 'next/navigation'
-import { createClient } from '@/lib/supabase/client'
-import { useAuth } from '@/hooks/use-auth'
-import { Button } from '@/components/ui/button'
-import {
-  ArrowLeft,
-  Loader2,
-  MapPin,
-  Calendar,
-  HardHat,
+import { createServerClient } from '@supabase/ssr';
+import { cookies } from 'next/headers';
+import { notFound, redirect } from 'next/navigation';
+import Link from 'next/link';
+import { 
+  ArrowLeft, 
+  HardHat, 
+  MapPin, 
+  Calendar, 
+  User, 
+  TrendingUp, 
+  TrendingDown, 
+  PiggyBank, 
+  AlertTriangle,
   FileText,
-  Receipt,
-  AlertCircle,
-  TrendingUp,
-  TrendingDown,
   Plus,
-  User,
-} from 'lucide-react'
+  Receipt,
+  CheckCircle2,
+  Clock
+} from 'lucide-react';
 
-interface Chantier {
-  id: string
-  organization_id: string
-  name: string
-  client_name: string | null
-  address: string | null
-  city: string | null
-  postal_code: string | null
-  status: string
-  start_date: string | null
-  end_date: string | null
-  budget_ht: number | null
-  notes: string | null
-  created_at: string
+export const dynamic = 'force-dynamic';
+
+interface PageProps {
+  params: Promise<{ id: string }>;
 }
 
-interface TxItem {
-  id: string
-  document_id: string | null
-  transaction_type: 'expense' | 'income' | 'receipt' | 'other'
-  third_party_name: string | null
-  category: string | null
-  invoice_number: string | null
-  transaction_date: string | null
-  amount_ht: number
-  vat_amount: number
-  amount_ttc: number
-  payment_status: string
-  validation_status: string
-  created_at: string
-}
+export default async function ChantierDetailPage({ params }: PageProps) {
+  const { id } = await params;
+  const cookieStore = await cookies();
 
-function formatCurrency(amount: number | null | undefined): string {
-  if (amount === null || amount === undefined || Number.isNaN(Number(amount))) {
-    return '0,00 €'
-  }
-  return new Intl.NumberFormat('fr-FR', {
-    style: 'currency',
-    currency: 'EUR',
-  }).format(Number(amount))
-}
-
-export default function ChantierDetailPage() {
-  const params = useParams()
-  const router = useRouter()
-  const { user } = useAuth()
-  const supabase = createClient()
-
-  const chantierId = params?.id as string
-
-  const [chantier, setChantier] = useState<Chantier | null>(null)
-  const [transactions, setTransactions] = useState<TxItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  const fetchChantierData = useCallback(async () => {
-    if (!user || !chantierId) return
-    setLoading(true)
-    setError(null)
-
-    try {
-      const { data: chantierData, error: chantierErr } = await supabase
-        .from('chantiers')
-        .select('*')
-        .eq('id', chantierId)
-        .single()
-
-      if (chantierErr) throw chantierErr
-      setChantier(chantierData)
-
-      const { data: txData } = await supabase
-        .from('transactions')
-        .select('*')
-        .eq('chantier_id', chantierId)
-        .order('transaction_date', { ascending: false })
-
-      setTransactions((txData as TxItem[]) || [])
-    } catch (err: any) {
-      console.error('Erreur chargement chantier:', err)
-      setError(err.message || 'Impossible de charger le chantier')
-    } finally {
-      setLoading(false)
+  const supabase = createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co',
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key',
+    {
+      cookies: {
+        getAll() {
+          return cookieStore.getAll();
+        },
+        setAll(cookiesToSet) {
+          try {
+            cookiesToSet.forEach(({ name, value, options }) =>
+              cookieStore.set(name, value, options)
+            );
+          } catch {
+            // Ignoré en server component
+          }
+        },
+      },
     }
-  }, [user, chantierId, supabase])
+  );
 
-  useEffect(() => {
-    fetchChantierData()
-  }, [fetchChantierData])
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) redirect('/login');
 
-  const budgetHt = chantier?.budget_ht || 0
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('organization_id')
+    .eq('id', user.id)
+    .single();
 
-  const totalExpenseHt = transactions
-    .filter((t) => t.transaction_type === 'expense' || t.transaction_type === 'receipt')
-    .reduce((sum, t) => sum + Number(t.amount_ht || 0), 0)
+  if (!profile?.organization_id) redirect('/onboarding');
 
-  const totalIncomeHt = transactions
-    .filter((t) => t.transaction_type === 'income')
-    .reduce((sum, t) => sum + Number(t.amount_ht || 0), 0)
+  // Récupérer le chantier
+  const { data: chantier } = await supabase
+    .from('chantiers')
+    .select('*, clients(*)')
+    .eq('id', id)
+    .eq('organization_id', profile.organization_id)
+    .single();
 
-  const margeHt = totalIncomeHt > 0 ? (totalIncomeHt - totalExpenseHt) : (budgetHt - totalExpenseHt)
-  const consumedPercent = budgetHt > 0 ? Math.min(100, Math.round((totalExpenseHt / budgetHt) * 100)) : 0
-
-  if (loading) {
-    return (
-      <div className="p-12 text-center space-y-3">
-        <Loader2 className="h-8 w-8 animate-spin text-amber-600 mx-auto" />
-        <p className="text-sm text-gray-500">Chargement du suivi de chantier...</p>
-      </div>
-    )
+  if (!chantier) {
+    notFound();
   }
+
+  // Récupérer transactions et documents liés à ce chantier
+  const [transactionsRes, docsRes] = await Promise.all([
+    supabase
+      .from('transactions')
+      .select('*')
+      .eq('chantier_id', id)
+      .eq('organization_id', profile.organization_id)
+      .order('date', { ascending: false }),
+    supabase
+      .from('documents')
+      .select('*')
+      .eq('chantier_id', id)
+      .eq('organization_id', profile.organization_id)
+      .order('created_at', { ascending: false })
+  ]);
+
+  const transactions = transactionsRes.data || [];
+  const documents = docsRes.data || [];
+
+  // Calculs financiers
+  const totalIncomesHT = transactions
+    .filter((t) => t.transaction_type === 'income')
+    .reduce((acc, t) => acc + (Number(t.amount_ht) || Number(t.amount_ttc) || 0), 0);
+
+  const totalIncomesTTC = transactions
+    .filter((t) => t.transaction_type === 'income')
+    .reduce((acc, t) => acc + (Number(t.amount_ttc) || 0), 0);
+
+  const totalExpensesHT = transactions
+    .filter((t) => t.transaction_type === 'expense')
+    .reduce((acc, t) => acc + (Number(t.amount_ht) || Number(t.amount_ttc) || 0), 0);
+
+  const totalExpensesTTC = transactions
+    .filter((t) => t.transaction_type === 'expense')
+    .reduce((acc, t) => acc + (Number(t.amount_ttc) || 0), 0);
+
+  const budget = Number(chantier.budget) || 0;
+  const consumedPercent = budget > 0 ? (totalExpensesHT / budget) * 100 : 0;
+  const margeHt = totalIncomesHT - totalExpensesHT;
+  const tauxMarge = totalIncomesHT > 0 ? (margeHt / totalIncomesHT) * 100 : 0;
+
+  const isOverBudget = budget > 0 && totalExpensesHT > budget;
+  const isNearBudget = budget > 0 && consumedPercent >= 80 && !isOverBudget;
+
+  const formatCurrency = (val: number) =>
+    val.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
 
   return (
-    <div className="space-y-6 p-4 sm:p-6 max-w-7xl mx-auto">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <Link href="/chantiers">
-            <Button variant="outline" size="icon">
-              <ArrowLeft className="h-4 w-4" />
-            </Button>
-          </Link>
-          <div>
-            <div className="flex items-center gap-3">
-              <h1 className="text-2xl font-bold text-gray-900">{chantier?.name || 'Chantier'}</h1>
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200 capitalize">
-                {chantier?.status || 'En cours'}
-              </span>
-            </div>
-            <p className="text-sm text-gray-500 flex items-center gap-2 mt-1">
-              <User className="h-3.5 w-3.5" /> Client: {chantier?.client_name || 'Non renseigné'}
-              {chantier?.city && (
-                <>
-                  <span>•</span>
-                  <MapPin className="h-3.5 w-3.5" /> {chantier.city}
-                </>
-              )}
-            </p>
-          </div>
-        </div>
-
-        <Link href="/documents/upload">
-          <Button className="bg-amber-600 hover:bg-amber-700 text-white gap-2">
-            <Plus className="h-4 w-4" />
-            Lier un document / facture
-          </Button>
+    <div className="space-y-6 p-4 md:p-8 max-w-7xl mx-auto">
+      {/* Navigation retour */}
+      <div className="flex items-center justify-between">
+        <Link
+          href="/chantiers"
+          className="inline-flex items-center gap-2 text-sm text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Retour aux chantiers</span>
+        </Link>
+        <Link
+          href="/documents/upload"
+          className="inline-flex items-center gap-2 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-medium shadow-sm"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Ajouter une dépense</span>
         </Link>
       </div>
 
-      {error && (
-        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2">
-          <AlertCircle className="h-5 w-5" />
-          <span>{error}</span>
-        </div>
-      )}
+      {/* En-tête Chantier */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm">
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+          <div>
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 bg-amber-50 dark:bg-amber-950/40 text-amber-600 rounded-xl">
+                <HardHat className="w-6 h-6" />
+              </div>
+              <div>
+                <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
+                  {chantier.name}
+                </h1>
+                <div className="flex flex-wrap items-center gap-4 mt-1 text-xs text-slate-500">
+                  {chantier.clients?.name && (
+                    <span className="flex items-center gap-1">
+                      <User className="w-3.5 h-3.5" />
+                      Client : {chantier.clients.name}
+                    </span>
+                  )}
+                  {chantier.address && (
+                    <a
+                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(chantier.address)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-1 text-emerald-600 hover:underline"
+                    >
+                      <MapPin className="w-3.5 h-3.5" />
+                      {chantier.address}
+                    </a>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
 
-      {/* KPI Rentabilité */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm space-y-2">
-          <p className="text-xs font-medium text-gray-500 uppercase">Budget HT Prévu</p>
-          <p className="text-2xl font-bold text-gray-900">{formatCurrency(budgetHt)}</p>
-          <p className="text-xs text-gray-400">Objectif initial</p>
+          <div>
+            <span
+              className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                chantier.status === 'completed'
+                  ? 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+                  : chantier.status === 'paused'
+                  ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                  : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+              }`}
+            >
+              {chantier.status === 'completed'
+                ? 'Terminé'
+                : chantier.status === 'paused'
+                ? 'En pause'
+                : 'Actif'}
+            </span>
+          </div>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm space-y-2">
-          <p className="text-xs font-medium text-gray-500 uppercase">Achats & Dépenses HT</p>
-          <p className="text-2xl font-bold text-orange-600">{formatCurrency(totalExpenseHt)}</p>
-          <p className="text-xs text-gray-400">{consumedPercent}% du budget consommé</p>
-        </div>
-
-        <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm space-y-2">
-          <p className="text-xs font-medium text-gray-500 uppercase">Facturé au Client HT</p>
-          <p className="text-2xl font-bold text-green-600">{formatCurrency(totalIncomeHt)}</p>
-          <p className="text-xs text-gray-400">Factures validées</p>
-        </div>
-
-        <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm space-y-2">
-          <p className="text-xs font-medium text-gray-500 uppercase">Marge Nette Estimée HT</p>
-          <div className="flex items-center justify-between">
-            <p className={margeHt >= 0 ? 'text-2xl font-bold text-green-600' : 'text-2xl font-bold text-red-600'}>
-              {formatCurrency(margeHt)}
-            </p>
-            {margeHt >= 0 ? (
-              <TrendingUp className="h-5 w-5 text-green-600" />
-            ) : (
-              <TrendingDown className="h-5 w-5 text-red-600" />
+        {/* Jauge Budgétaire */}
+        {budget > 0 && (
+          <div className="mt-6 pt-6 border-t border-slate-100 dark:border-slate-800 space-y-2">
+            <div className="flex justify-between items-center text-xs">
+              <span className="text-slate-500 font-medium">Consommation du budget</span>
+              <span className="font-bold text-slate-900 dark:text-white">
+                {consumedPercent.toFixed(1)}% ({formatCurrency(totalExpensesHT)} / {formatCurrency(budget)})
+              </span>
+            </div>
+            <div className="w-full bg-slate-100 dark:bg-slate-800 h-2.5 rounded-full overflow-hidden">
+              <div
+                className={`h-full transition-all rounded-full ${
+                  isOverBudget
+                    ? 'bg-rose-500'
+                    : isNearBudget
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-500'
+                }`}
+                style={{ width: `${Math.min(consumedPercent, 100)}%` }}
+              />
+            </div>
+            {isOverBudget && (
+              <p className="text-xs text-rose-600 font-medium flex items-center gap-1 mt-1">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                Dépassement de budget ! Les dépenses dépassent le prévisionnel alloué.
+              </p>
             )}
-          </div>
-          <p className="text-xs text-gray-400">Marge résiduelle</p>
-        </div>
-      </div>
-
-      {/* Transactions */}
-      <div className="bg-white rounded-xl border border-gray-200 overflow-hidden shadow-sm space-y-4 p-6">
-        <h3 className="text-base font-semibold text-gray-900 flex items-center gap-2">
-          <Receipt className="h-5 w-5 text-amber-600" />
-          Pièces et Achats Rattachés ({transactions.length})
-        </h3>
-
-        {transactions.length === 0 ? (
-          <div className="text-center py-8 text-gray-500 text-sm border-2 border-dashed rounded-xl">
-            <p>Aucune dépense ni facture n'est rattachée à ce chantier.</p>
-            <p className="text-xs mt-1 text-gray-400">
-              Validez un document en sélectionnant ce chantier dans la liste.
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-gray-50 border-b border-gray-200 text-gray-500 uppercase text-[11px] font-semibold">
-                <tr>
-                  <th className="px-4 py-3">Tiers / Fournisseur</th>
-                  <th className="px-4 py-3">Type</th>
-                  <th className="px-4 py-3">N° Pièce</th>
-                  <th className="px-4 py-3">Date</th>
-                  <th className="px-4 py-3 text-right">Montant HT</th>
-                  <th className="px-4 py-3 text-right">Montant TTC</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-200">
-                {transactions.map((t) => (
-                  <tr key={t.id} className="hover:bg-gray-50">
-                    <td className="px-4 py-3 font-semibold text-gray-900">{t.third_party_name || 'Inconnu'}</td>
-                    <td className="px-4 py-3 capitalize text-xs">
-                      <span className={t.transaction_type === 'income' ? 'px-2 py-1 rounded-md bg-green-50 text-green-700 border border-green-200' : 'px-2 py-1 rounded-md bg-orange-50 text-orange-700 border border-orange-200'}>
-                        {t.transaction_type === 'income' ? 'Recette' : 'Dépense'}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-gray-600">{t.invoice_number || '—'}</td>
-                    <td className="px-4 py-3 text-gray-600 text-xs">
-                      {t.transaction_date ? new Date(t.transaction_date).toLocaleDateString('fr-FR') : '—'}
-                    </td>
-                    <td className="px-4 py-3 text-right font-medium">{formatCurrency(t.amount_ht)}</td>
-                    <td className="px-4 py-3 text-right font-bold text-gray-900">{formatCurrency(t.amount_ttc)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
           </div>
         )}
       </div>
+
+      {/* 4 KPIs Financiers du Chantier */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <span className="text-xs text-slate-500 block">Budget Alloué (HT)</span>
+          <span className="text-xl font-bold text-slate-900 dark:text-white mt-1 block">
+            {formatCurrency(budget)}
+          </span>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <span className="text-xs text-slate-500 block">Total Facturé (HT)</span>
+          <span className="text-xl font-bold text-emerald-600 mt-1 block">
+            {formatCurrency(totalIncomesHT)}
+          </span>
+          <span className="text-xs text-slate-400 block mt-0.5">TTC : {formatCurrency(totalIncomesTTC)}</span>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <span className="text-xs text-slate-500 block">Dépenses Réelles (HT)</span>
+          <span className="text-xl font-bold text-rose-600 mt-1 block">
+            {formatCurrency(totalExpensesHT)}
+          </span>
+          <span className="text-xs text-slate-400 block mt-0.5">TTC : {formatCurrency(totalExpensesTTC)}</span>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <span className="text-xs text-slate-500 block">Marge Brute Réelle</span>
+          <span className={`text-xl font-bold mt-1 block ${margeHt >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+            {formatCurrency(margeHt)}
+          </span>
+          <span className="text-xs text-slate-500 block mt-0.5">Taux : {tauxMarge.toFixed(1)}%</span>
+        </div>
+      </div>
+
+      {/* Grille : Transactions & Justificatifs */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Transactions du chantier */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-4">
+          <div className="flex justify-between items-center">
+            <h2 className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Receipt className="w-4 h-4 text-emerald-600" />
+              Transactions ({transactions.length})
+            </h2>
+          </div>
+
+          {transactions.length === 0 ? (
+            <p className="text-xs text-slate-400 py-6 text-center">Aucune transaction enregistrée pour ce chantier.</p>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">
+              {transactions.map((t) => (
+                <div key={t.id} className="py-3 flex justify-between items-center text-sm">
+                  <div>
+                    <span className="font-medium text-slate-900 dark:text-white block">
+                      {t.description || t.third_party_name || 'Transaction'}
+                    </span>
+                    <span className="text-xs text-slate-400">
+                      {t.date ? new Date(t.date).toLocaleDateString('fr-FR') : 'Date inconnue'} • {t.payment_method || 'CB'}
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <span
+                      className={`font-bold block ${
+                        t.transaction_type === 'income' ? 'text-emerald-600' : 'text-rose-600'
+                      }`}
+                    >
+                      {t.transaction_type === 'income' ? '+' : '-'}{formatCurrency(Number(t.amount_ht) || Number(t.amount_ttc) || 0)}
+                    </span>
+                    <span className="text-xs text-slate-400">
+                      TTC : {formatCurrency(Number(t.amount_ttc) || 0)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Justificatifs & Tickets scannés */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm space-y-4">
+          <div className="flex justify-between items-center">
+            <h2 className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <FileText className="w-4 h-4 text-amber-500" />
+              Justificatifs & Tickets ({documents.length})
+            </h2>
+          </div>
+
+          {documents.length === 0 ? (
+            <p className="text-xs text-slate-400 py-6 text-center">Aucun document scanné pour ce chantier.</p>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">
+              {documents.map((doc) => (
+                <div key={doc.id} className="py-3 flex justify-between items-center text-sm">
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-slate-400" />
+                    <div>
+                      <span className="font-medium text-slate-900 dark:text-white block">
+                        {doc.file_name || 'Ticket scanné'}
+                      </span>
+                      <span className="text-xs text-slate-400">
+                        {new Date(doc.created_at).toLocaleDateString('fr-FR')}
+                      </span>
+                    </div>
+                  </div>
+                  <div>
+                    {doc.status === 'analyzed' || doc.status === 'validated' ? (
+                      <span className="inline-flex items-center gap-1 text-xs text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full font-medium">
+                        <CheckCircle2 className="w-3 h-3" />
+                        Validé
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-xs text-amber-600 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded-full font-medium">
+                        <Clock className="w-3 h-3" />
+                        En cours
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
-)
+  );
 }

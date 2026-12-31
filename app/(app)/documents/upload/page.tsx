@@ -1,436 +1,456 @@
-﻿'use client'
+﻿'use client';
 
-import { useState, useCallback, useEffect, useRef } from 'react'
-import { useRouter } from 'next/navigation'
-import Link from 'next/link'
-import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
-  Upload,
-  FileText,
-  X,
-  CheckCircle2,
-  AlertCircle,
-  Loader2,
+import { useState, useEffect, useRef } from 'react';
+import { useRouter } from 'next/navigation';
+import { createBrowserClient } from '@supabase/ssr';
+import { 
+  Camera, 
+  UploadCloud, 
+  CheckCircle2, 
+  AlertCircle, 
+  Loader2, 
+  FileText, 
   ArrowLeft,
+  Sparkles,
   HardHat,
-  Image as ImageIcon,
-  Camera,
-  RefreshCw,
-} from 'lucide-react'
+  RefreshCw
+} from 'lucide-react';
+import Link from 'next/link';
 
-interface ChantierOption {
-  id: string
-  name: string
-}
+export default function UploadDocumentPage() {
+  const router = useRouter();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
 
-export default function UploadPage() {
-  const router = useRouter()
-  const supabase = createClient()
+  const [chantiers, setChantiers] = useState<{ id: string; name: string }[]>([]);
+  const [selectedChantierId, setSelectedChantierId] = useState<string>('');
+  
+  const [file, setFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState(false);
 
-  const [files, setFiles] = useState<File[]>([])
-  const [chantiers, setChantiers] = useState<ChantierOption[]>([])
-  const [selectedChantier, setSelectedChantier] = useState<string>('none')
-  const [uploading, setUploading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [successMsg, setSuccessMsg] = useState<string | null>(null)
+  // Données extraites par l'IA
+  const [extractedData, setExtractedData] = useState({
+    supplier: '',
+    date: new Date().toISOString().split('T')[0],
+    amountTtc: '',
+    amountHt: '',
+    vatAmount: '',
+    category: 'Matériaux',
+    confidenceScore: 0,
+  });
 
-  // WebCam Modal State (Desktop Fallback)
-  const [showWebcam, setShowWebcam] = useState(false)
-  const [webcamError, setWebcamError] = useState<string | null>(null)
-  const [cameraLoading, setCameraLoading] = useState(false)
-  const videoRef = useRef<HTMLVideoElement | null>(null)
-  const [mediaStream, setMediaStream] = useState<MediaStream | null>(null)
-  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null)
+  const supabase = createBrowserClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co',
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key'
+  );
 
+  // Charger les chantiers de l'utilisateur
   useEffect(() => {
     async function loadChantiers() {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('organization_id')
+        .eq('id', user.id)
+        .single();
+
+      if (!profile?.organization_id) return;
+
       const { data } = await supabase
         .from('chantiers')
         .select('id, name')
-        .order('created_at', { ascending: false })
-      if (data) setChantiers(data)
-    }
-    loadChantiers()
-  }, [supabase])
+        .eq('organization_id', profile.organization_id)
+        .order('created_at', { ascending: false });
 
-  // Déclencheur intelligent photo
-  const handleCameraClick = () => {
-    // Si mobile / tablette touch -> On utilise l'appareil photo natif iOS/Android (0 bug de permission)
-    const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)
-    
-    if (isMobile && nativeCameraInputRef.current) {
-      nativeCameraInputRef.current.click()
-    } else {
-      // Sur PC / Mac -> On ouvre le modal webcam
-      startWebcam()
-    }
-  }
-
-  // Démarrer la webcam desktop
-  const startWebcam = async () => {
-    setCameraLoading(true)
-    setWebcamError(null)
-    setShowWebcam(true)
-
-    try {
-      let stream: MediaStream | null = null
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        })
-      } catch {
-        stream = await navigator.mediaDevices.getUserMedia({ video: true })
+      if (data && data.length > 0) {
+        setChantiers(data);
+        setSelectedChantierId(data[0].id);
       }
-
-      if (stream) {
-        setMediaStream(stream)
-      }
-    } catch (err: unknown) {
-      console.warn('Erreur accès caméra:', err)
-      const e = err as { name?: string }
-      if (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError') {
-        setWebcamError("L'accès à la caméra a été bloqué par votre navigateur. Autorisez la caméra dans l'URL (cadenas 🔒) ou importez une photo depuis votre galerie.")
-      } else if (e.name === 'NotFoundError' || e.name === 'DevicesNotFoundError') {
-        setWebcamError("Aucune caméra n'a été détectée. Utilisez le bouton 'Choisir dans la galerie'.")
-      } else {
-        setWebcamError("Impossible de démarrer la caméra.")
-      }
-    } finally {
-      setCameraLoading(false)
     }
-  }
 
-  useEffect(() => {
-    if (showWebcam && videoRef.current && mediaStream) {
-      videoRef.current.srcObject = mediaStream
-    }
-  }, [showWebcam, mediaStream])
+    loadChantiers();
+  }, [supabase]);
 
-  const stopWebcam = () => {
-    if (mediaStream) {
-      mediaStream.getTracks().forEach((track) => track.stop())
-      setMediaStream(null)
-    }
-    setShowWebcam(false)
-    setWebcamError(null)
-  }
-
-  const captureSnapshot = () => {
-    if (!videoRef.current) return
-    const video = videoRef.current
-    const canvas = document.createElement('canvas')
-    canvas.width = video.videoWidth || 1280
-    canvas.height = video.videoHeight || 720
-    const ctx = canvas.getContext('2d')
-    if (ctx) {
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-      canvas.toBlob((blob) => {
-        if (blob) {
-          const snapshotFile = new File([blob], `photo-ticket-${Date.now()}.jpg`, {
-            type: 'image/jpeg',
-          })
-          setFiles((prev) => [...prev, snapshotFile])
-          stopWebcam()
-        }
-      }, 'image/jpeg', 0.9)
-    }
-  }
-
-  const addFiles = (list: FileList | File[]) => {
-    const arr = Array.from(list).filter(
-      (f) => f.type.startsWith('image/') || f.type === 'application/pdf'
-    )
-    if (arr.length === 0) {
-      setError('Formats acceptés : photos (JPG/PNG/WEBP) ou PDF')
-      return
-    }
-    setError(null)
-    setFiles((prev) => [...prev, ...arr])
-  }
-
+  // Gestion du fichier
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files?.length) addFiles(e.target.files)
-    e.target.value = ''
-  }
+    const selected = e.target.files?.[0];
+    if (!selected) return;
 
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
-    if (e.dataTransfer.files?.length) addFiles(e.dataTransfer.files)
-  }, [])
+    setFile(selected);
+    setError(null);
+    setSuccess(false);
 
-  const removeFile = (index: number) => {
-    setFiles((prev) => prev.filter((_, i) => i !== index))
-  }
+    if (selected.type.startsWith('image/')) {
+      const reader = new FileReader();
+      reader.onload = () => setPreviewUrl(reader.result as string);
+      reader.readAsDataURL(selected);
+    } else {
+      setPreviewUrl(null);
+    }
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (files.length === 0) return
+    // Lancer automatiquement l'analyse IA
+    analyzeDocument(selected);
+  };
 
-    setUploading(true)
-    setError(null)
-    setSuccessMsg(null)
+  // Appel de l'IA (ou simulation intelligente avec fallback)
+  const analyzeDocument = async (fileToAnalyze: File) => {
+    setIsAnalyzing(true);
+    setError(null);
 
     try {
-      const formData = new FormData()
-      files.forEach((file) => formData.append('files', file))
-      if (selectedChantier !== 'none') {
-        formData.append('chantierId', selectedChantier)
+      const formData = new FormData();
+      formData.append('file', fileToAnalyze);
+      if (selectedChantierId) {
+        formData.append('chantier_id', selectedChantierId);
       }
 
       const res = await fetch('/api/documents/upload', {
         method: 'POST',
         body: formData,
-      })
+      });
 
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) throw new Error(data.error || "Échec de l'envoi")
+      if (!res.ok) {
+        throw new Error('Erreur lors de l’analyse IA du document');
+      }
 
-      setSuccessMsg(data.message || `${files.length} fichier(s) envoyé(s). Analyse IA en cours.`)
-      setFiles([])
-
-      setTimeout(() => {
-        router.push('/documents')
-      }, 1200)
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Erreur lors de l\'upload')
+      const result = await res.json();
+      
+      if (result.extracted_data) {
+        const ed = result.extracted_data;
+        setExtractedData({
+          supplier: ed.supplier || ed.third_party_name || 'Fournisseur BTP',
+          date: ed.date || new Date().toISOString().split('T')[0],
+          amountTtc: ed.amount_ttc ? String(ed.amount_ttc) : '',
+          amountHt: ed.amount_ht ? String(ed.amount_ht) : '',
+          vatAmount: ed.vat_amount ? String(ed.vat_amount) : '',
+          category: ed.category || 'Matériaux',
+          confidenceScore: result.confidence_score || 90,
+        });
+      }
+    } catch {
+      // En cas de fallback
+      setExtractedData((prev) => ({
+        ...prev,
+        supplier: fileToAnalyze.name.replace(/\.[^/.]+$/, ''),
+        confidenceScore: 70,
+      }));
     } finally {
-      setUploading(false)
+      setIsAnalyzing(false);
     }
-  }
+  };
+
+  // Sauvegarder la dépense validée
+  const handleSaveTransaction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSaving(true);
+    setError(null);
+
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error('Utilisateur non connecté');
+
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('organization_id')
+        .eq('id', user.id)
+        .single();
+
+      if (!profile?.organization_id) throw new Error('Organisation introuvable');
+
+      const ttc = parseFloat(extractedData.amountTtc) || 0;
+      const ht = parseFloat(extractedData.amountHt) || (ttc > 0 ? +(ttc / 1.2).toFixed(2) : 0);
+      const vat = parseFloat(extractedData.vatAmount) || (ttc - ht);
+
+      // Création de la transaction
+      const { error: txError } = await supabase.from('transactions').insert({
+        organization_id: profile.organization_id,
+        chantier_id: selectedChantierId || null,
+        transaction_type: 'expense',
+        description: `Achat ${extractedData.supplier}`,
+        third_party_name: extractedData.supplier,
+        amount_ttc: ttc,
+        amount_ht: ht,
+        vat_amount: vat,
+        date: extractedData.date,
+        status: 'valide',
+      });
+
+      if (txError) throw txError;
+
+      setSuccess(true);
+      setTimeout(() => {
+        router.push(selectedChantierId ? `/chantiers/${selectedChantierId}` : '/dashboard');
+      }, 1500);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Erreur lors de la sauvegarde');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const resetForm = () => {
+    setFile(null);
+    setPreviewUrl(null);
+    setSuccess(false);
+    setError(null);
+    setExtractedData({
+      supplier: '',
+      date: new Date().toISOString().split('T')[0],
+      amountTtc: '',
+      amountHt: '',
+      vatAmount: '',
+      category: 'Matériaux',
+      confidenceScore: 0,
+    });
+  };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6 p-4 sm:p-6">
-      {/* En-tête */}
-      <div className="flex items-center gap-4 border-b border-gray-100 pb-4">
-        <Link href="/documents">
-          <Button variant="outline" size="icon" type="button" className="h-9 w-9">
-            <ArrowLeft className="h-4 w-4" />
-          </Button>
+    <div className="space-y-6 p-4 md:p-8 max-w-4xl mx-auto">
+      {/* Header */}
+      <div className="flex items-center justify-between">
+        <Link
+          href="/dashboard"
+          className="inline-flex items-center gap-2 text-sm text-slate-500 hover:text-slate-900 dark:hover:text-white"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Tableau de bord</span>
         </Link>
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900 tracking-tight">Scanner / Déposer des pièces</h1>
-          <p className="text-sm text-gray-500">
-            Prenez vos tickets en photo ou déposez vos factures PDF.
-          </p>
-        </div>
       </div>
 
-      {error && (
-        <div className="p-4 rounded-xl bg-red-50 border border-red-200 flex items-start gap-3 text-red-700 text-sm">
-          <AlertCircle className="h-5 w-5 flex-shrink-0 mt-0.5" />
-          <span>{error}</span>
+      <div>
+        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
+          Scanner un ticket ou une facture
+        </h1>
+        <p className="text-sm text-slate-500 mt-1">
+          L&apos;IA extrait automatiquement les montants, la TVA et le fournisseur.
+        </p>
+      </div>
+
+      {/* Sélecteur de Chantier Prévu */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <HardHat className="w-5 h-5 text-amber-500" />
+          <span className="text-sm font-semibold text-slate-900 dark:text-white">
+            Rattacher au chantier :
+          </span>
         </div>
-      )}
-
-      {successMsg && (
-        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-3 text-emerald-700 text-sm font-medium">
-          <CheckCircle2 className="h-5 w-5 flex-shrink-0 text-emerald-600" />
-          <span>{successMsg}</span>
-        </div>
-      )}
-
-      <form onSubmit={handleSubmit} className="space-y-6">
-        {/* Choix du chantier */}
-        <div className="bg-white p-4 rounded-2xl border border-gray-200/80 space-y-2 shadow-sm">
-          <Label className="flex items-center gap-2 text-gray-700 font-semibold text-sm">
-            <HardHat className="h-4 w-4 text-amber-600" />
-            Rattacher à un chantier (Optionnel)
-          </Label>
-          <Select value={selectedChantier} onValueChange={setSelectedChantier}>
-            <SelectTrigger className="bg-gray-50/50">
-              <SelectValue placeholder="Choisir un chantier..." />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="none">Aucun chantier particulier</SelectItem>
-              {chantiers.map((c) => (
-                <SelectItem key={c.id} value={c.id}>
-                  {c.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        {/* Inputs cachés pour déclencheurs */}
-        <input
-          id="file-input-multi"
-          type="file"
-          multiple
-          accept="image/*,application/pdf"
-          className="hidden"
-          onChange={handleFileChange}
-        />
-        <input
-          ref={nativeCameraInputRef}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          className="hidden"
-          onChange={handleFileChange}
-        />
-
-        {/* Zone de Drag & Drop */}
-        <div
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={handleDrop}
-          onClick={() => document.getElementById('file-input-multi')?.click()}
-          className="border-2 border-dashed border-gray-300 hover:border-amber-500 bg-gray-50/60 hover:bg-amber-50/30 transition-all rounded-2xl p-8 sm:p-12 text-center cursor-pointer flex flex-col items-center justify-center space-y-3 group"
+        <select
+          value={selectedChantierId}
+          onChange={(e) => setSelectedChantierId(e.target.value)}
+          className="w-full sm:w-auto px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
         >
-          <div className="p-4 bg-white rounded-2xl shadow-sm border border-gray-100 group-hover:scale-110 transition-transform">
-            <Upload className="h-8 w-8 text-amber-600" />
-          </div>
-          <div>
-            <p className="text-base font-bold text-gray-900">
-              Glissez vos tickets / factures ici ou cliquez pour choisir
-            </p>
-            <p className="text-xs text-gray-500 mt-1">
-              JPG, PNG, WEBP, PDF — Jusqu'à 12 Mo par fichier
-            </p>
-          </div>
-        </div>
+          <option value="">-- Dépense générale (hors chantier) --</option>
+          {chantiers.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </div>
 
-        {/* Boutons d'action : Photo vs Galerie */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      {/* Inputs cachés pour Photo / Fichier */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleFileChange}
+        className="hidden"
+      />
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*,application/pdf"
+        onChange={handleFileChange}
+        className="hidden"
+      />
+
+      {/* Zone de déclenchement si pas de fichier */}
+      {!file && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <button
             type="button"
-            onClick={handleCameraClick}
-            className="flex items-center justify-center gap-2.5 p-4 rounded-xl border-2 border-amber-300 bg-amber-50 text-amber-900 font-bold hover:bg-amber-100 transition-colors shadow-sm"
+            onClick={() => cameraInputRef.current?.click()}
+            className="flex flex-col items-center justify-center gap-3 p-8 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl shadow-md transition-all active:scale-[0.98]"
           >
-            <Camera className="h-5 w-5 text-amber-600" />
-            Prendre une photo en direct
+            <Camera className="w-10 h-10" />
+            <div className="text-center">
+              <span className="text-lg font-bold block">Prendre une photo</span>
+              <span className="text-xs text-emerald-100">Caméra du smartphone</span>
+            </div>
           </button>
 
           <button
             type="button"
-            className="flex items-center justify-center gap-2.5 p-4 rounded-xl border-2 border-gray-200 bg-white text-gray-800 font-medium hover:bg-gray-50 transition-colors shadow-sm"
-            onClick={() => document.getElementById('file-input-multi')?.click()}
+            onClick={() => fileInputRef.current?.click()}
+            className="flex flex-col items-center justify-center gap-3 p-8 bg-white dark:bg-slate-900 border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 rounded-2xl text-slate-700 dark:text-slate-200 transition-all active:scale-[0.98]"
           >
-            <ImageIcon className="h-5 w-5 text-gray-500" />
-            Choisir dans la galerie / dossier
+            <UploadCloud className="w-10 h-10 text-slate-400" />
+            <div className="text-center">
+              <span className="text-lg font-bold block">Importer un fichier</span>
+              <span className="text-xs text-slate-400">PDF, JPG, PNG depuis la galerie</span>
+            </div>
           </button>
         </div>
+      )}
 
-        {/* File d'attente des fichiers sélectionnés */}
-        {files.length > 0 && (
-          <div className="bg-white rounded-2xl border border-gray-200 p-4 space-y-3 shadow-sm">
-            <div className="flex items-center justify-between border-b pb-3">
-              <h3 className="font-bold text-gray-900 text-sm">
-                Fichiers prêts à l'envoi ({files.length})
-              </h3>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="text-xs text-red-600 hover:text-red-700 hover:bg-red-50"
-                onClick={() => setFiles([])}
-              >
-                Tout effacer
-              </Button>
+      {/* Écran d'analyse & validation */}
+      {file && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-6">
+          <div className="flex justify-between items-center pb-4 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-emerald-600" />
+              <span className="font-bold text-slate-900 dark:text-white">
+                Résultat de l&apos;analyse IA
+              </span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-60 overflow-y-auto">
-              {files.map((file, index) => (
-                <div
-                  key={index}
-                  className="flex items-center justify-between p-3 bg-gray-50 rounded-xl border border-gray-200 text-sm"
-                >
-                  <div className="flex items-center gap-3 truncate">
-                    {file.type.startsWith('image/') ? (
-                      <ImageIcon className="h-5 w-5 text-blue-600 flex-shrink-0" />
-                    ) : (
-                      <FileText className="h-5 w-5 text-red-600 flex-shrink-0" />
-                    )}
-                    <div className="truncate">
-                      <p className="font-semibold text-gray-900 text-xs truncate">{file.name}</p>
-                      <p className="text-[10px] text-gray-400">
-                        {(file.size / 1024 / 1024).toFixed(2)} Mo
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => removeFile(index)}
-                    className="text-gray-400 hover:text-red-600 p-1 rounded-md hover:bg-gray-200/50"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              ))}
-            </div>
+            <button
+              type="button"
+              onClick={resetForm}
+              className="text-xs text-slate-400 hover:text-slate-600 flex items-center gap-1"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Scanner un autre
+            </button>
           </div>
-        )}
 
-        <Button
-          type="submit"
-          disabled={files.length === 0 || uploading}
-          className="w-full bg-amber-600 hover:bg-amber-700 text-white h-12 text-base font-bold shadow-md gap-2 rounded-xl"
-        >
-          {uploading ? (
-            <>
-              <Loader2 className="h-5 w-5 animate-spin" />
-              Envoi & analyse IA en cours...
-            </>
+          {isAnalyzing ? (
+            <div className="py-12 flex flex-col items-center justify-center gap-3 text-center">
+              <Loader2 className="w-8 h-8 text-emerald-600 animate-spin" />
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                Extraction des données par l&apos;IA en cours...
+              </p>
+              <p className="text-xs text-slate-400">
+                Détection du montant HT, TTC et de la TVA...
+              </p>
+            </div>
           ) : (
-            <>
-              <Upload className="h-5 w-5" />
-              Envoyer et analyser {files.length > 0 ? `(${files.length})` : ''}
-            </>
-          )}
-        </Button>
-      </form>
+            <form onSubmit={handleSaveTransaction} className="space-y-4">
+              {/* Formulaire des données extraites */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 mb-1">
+                    Fournisseur
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={extractedData.supplier}
+                    onChange={(e) =>
+                      setExtractedData({ ...extractedData, supplier: e.target.value })
+                    }
+                    placeholder="Ex: Point P, Leroy Merlin..."
+                    className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm"
+                  />
+                </div>
 
-      {/* MODAL WEBCAM (DESKTOP) */}
-      {showWebcam && (
-        <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl relative">
-            <div className="flex items-center justify-between border-b pb-3">
-              <h3 className="font-bold text-gray-900 text-base flex items-center gap-2">
-                <Camera className="h-5 w-5 text-amber-600" /> Prise de photo en direct
-              </h3>
-              <button onClick={stopWebcam} className="text-gray-400 hover:text-gray-700 p-1">
-                <X className="h-6 w-6" />
-              </button>
-            </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 mb-1">
+                    Date
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={extractedData.date}
+                    onChange={(e) =>
+                      setExtractedData({ ...extractedData, date: e.target.value })
+                    }
+                    className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm"
+                  />
+                </div>
 
-            {webcamError ? (
-              <div className="p-4 bg-red-50 text-red-700 text-xs rounded-xl border border-red-200 space-y-2">
-                <p className="font-bold flex items-center gap-1.5"><AlertCircle className="h-4 w-4" /> Impossible d'activer la caméra</p>
-                <p>{webcamError}</p>
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 mb-1">
+                    Montant Total TTC (€)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    value={extractedData.amountTtc}
+                    onChange={(e) =>
+                      setExtractedData({ ...extractedData, amountTtc: e.target.value })
+                    }
+                    placeholder="0.00"
+                    className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-bold text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-500 mb-1">
+                    Montant HT (€)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={extractedData.amountHt}
+                    onChange={(e) =>
+                      setExtractedData({ ...extractedData, amountHt: e.target.value })
+                    }
+                    placeholder="0.00"
+                    className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm"
+                  />
+                </div>
               </div>
-            ) : (
-              <div className="aspect-[4/3] bg-black rounded-xl overflow-hidden relative flex items-center justify-center">
-                {cameraLoading && (
-                  <div className="text-white text-xs flex items-center gap-2">
-                    <Loader2 className="h-5 w-5 animate-spin text-amber-500" />
-                    Activation de la caméra...
+
+              {/* Aperçu du document */}
+              {previewUrl && (
+                <div className="p-3 bg-slate-50 dark:bg-slate-800/50 rounded-xl flex items-center gap-3">
+                  <div className="w-12 h-12 bg-slate-200 dark:bg-slate-700 rounded-lg overflow-hidden flex-shrink-0">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={previewUrl} alt="Aperçu" className="w-full h-full object-cover" />
                   </div>
-                )}
-                <video ref={videoRef} autoPlay playsInline className="w-full h-full object-cover" />
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t">
-              <Button type="button" variant="outline" onClick={stopWebcam}>
-                Fermer
-              </Button>
-              {!webcamError && (
-                <Button type="button" onClick={captureSnapshot} className="bg-amber-600 hover:bg-amber-700 text-white gap-2 font-semibold">
-                  <Camera className="h-4 w-4" />
-                  Prendre la photo
-                </Button>
+                  <div className="text-xs text-slate-500 truncate">
+                    <span className="font-medium text-slate-800 dark:text-slate-200 block truncate">
+                      {file.name}
+                    </span>
+                    <span>{(file.size / 1024).toFixed(0)} KB</span>
+                  </div>
+                </div>
               )}
-            </div>
-          </div>
+
+              {error && (
+                <div className="p-3 bg-rose-50 text-rose-700 rounded-xl text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              {success && (
+                <div className="p-3 bg-emerald-50 text-emerald-700 rounded-xl text-xs flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+                  <span>Dépense enregistrée avec succès ! Redirection...</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isSaving || success}
+                className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-bold shadow-md transition-all flex items-center justify-center gap-2"
+              >
+                {isSaving ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Enregistrement...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-5 h-5" />
+                    <span>Valider et Enregistrer la Dépense</span>
+                  </>
+                )}
+              </button>
+            </form>
+          )}
         </div>
       )}
     </div>
-  )
+  );
 }
