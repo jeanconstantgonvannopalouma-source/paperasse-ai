@@ -1,434 +1,555 @@
-﻿'use client'
+﻿'use client';
 
-import { useState, useEffect, useMemo } from 'react'
-import { useRouter } from 'next/navigation'
-import Link from 'next/link'
-import { createClient } from '@/lib/supabase/client'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
-  ArrowLeft,
-  Plus,
-  Trash2,
-  FileText,
-  Loader2,
+import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+import { createBrowserClient } from '@supabase/ssr';
+import { 
+  ArrowLeft, 
+  FileText, 
+  Plus, 
+  Trash2, 
+  Calculator, 
+  ShieldCheck, 
+  AlertCircle, 
+  Loader2, 
   CheckCircle2,
-  AlertCircle,
-  ShieldCheck,
-  Building2,
-  Users,
-} from 'lucide-react'
+  HardHat,
+  User,
+  Printer
+} from 'lucide-react';
+import Link from 'next/link';
 
 interface InvoiceItem {
-  designation: string
-  quantity: number
-  unitPrice: number
-  vatRate: number
-}
-
-interface ChantierOption {
-  id: string
-  name: string
-  client_name?: string | null
-}
-
-interface ClientOption {
-  id: string
-  name: string
-  email: string | null
-  address: string | null
-  city: string | null
-  postal_code: string | null
-  siret: string | null
-}
-
-function euro(n: number) {
-  return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' }).format(Number(n) || 0)
-}
-
-function round2(n: number) {
-  return Math.round((Number(n) || 0) * 100) / 100
+  id: string;
+  description: string;
+  quantity: number;
+  unit: string;
+  unitPriceHt: number;
+  vatRate: number; // 20, 10, 5.5, 0 (Autoliquidation)
 }
 
 export default function NewInvoicePage() {
-  const router = useRouter()
-  const supabase = createClient()
+  const router = useRouter();
 
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState(false);
 
-  const [chantiers, setChantiers] = useState<ChantierOption[]>([])
-  const [clients, setClients] = useState<ClientOption[]>([])
+  // Données de base
+  const [clients, setClients] = useState<{ id: string; name: string; address?: string }[]>([]);
+  const [chantiers, setChantiers] = useState<{ id: string; name: string; client_id?: string }[]>([]);
+  const [organization, setOrganization] = useState<{
+    id: string;
+    name: string;
+    siret?: string;
+    address?: string;
+  } | null>(null);
 
-  const [docType, setDocType] = useState<'facture' | 'devis'>('facture')
-  const [selectedClientId, setSelectedClientId] = useState('manual')
-  const [clientName, setClientName] = useState('')
-  const [clientEmail, setClientEmail] = useState('')
-  const [clientAddress, setClientAddress] = useState('')
-  const [selectedChantier, setSelectedChantier] = useState('none')
-  const [issueDate, setIssueDate] = useState(new Date().toISOString().slice(0, 10))
-  const [dueDate, setDueDate] = useState('')
-  const [isAutoliquidation, setIsAutoliquidation] = useState(false)
-  const [decennaleCompany, setDecennaleCompany] = useState('')
-  const [decennalePolicy, setDecennalePolicy] = useState('')
-  const [notes, setNotes] = useState('')
+  // Formulaire Facture
+  const [docType, setDocType] = useState<'facture' | 'devis' | 'acompte' | 'solde'>('facture');
+  const [invoiceNumber, setInvoiceNumber] = useState(`FAC-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 900) + 100)}`);
+  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [dueDate, setDueDate] = useState(
+    new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+  );
+  const [selectedClientId, setSelectedClientId] = useState('');
+  const [selectedChantierId, setSelectedChantierId] = useState('');
+  
+  // Mentions BTP
+  const [insuranceName, setInsuranceName] = useState('SMA BTP / AXA');
+  const [insurancePolicy, setInsurancePolicy] = useState('POL-DEC-2026-FR');
+  const [isAutoliquidation, setIsAutoliquidation] = useState(false);
 
+  // Lignes de facturation
   const [items, setItems] = useState<InvoiceItem[]>([
-    { designation: "Main d'œuvre & travaux de rénovation", quantity: 1, unitPrice: 1500, vatRate: 10 },
-    { designation: 'Fournitures / matériaux', quantity: 1, unitPrice: 500, vatRate: 20 },
-  ])
+    {
+      id: '1',
+      description: 'Main d’œuvre & Travaux de rénovation',
+      quantity: 1,
+      unit: 'forfait',
+      unitPriceHt: 1200,
+      vatRate: 10,
+    },
+    {
+      id: '2',
+      description: 'Fourniture et pose de matériel',
+      quantity: 1,
+      unit: 'u',
+      unitPriceHt: 450,
+      vatRate: 20,
+    },
+  ]);
 
+  const supabase = createBrowserClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co',
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key'
+  );
+
+  // Charger les données de l'organisation, clients et chantiers
   useEffect(() => {
-    async function loadRefs() {
-      const [{ data: ch }, { data: cl }] = await Promise.all([
-        supabase.from('chantiers').select('id, name, client_name').order('created_at', { ascending: false }),
-        supabase.from('clients').select('id, name, email, address, city, postal_code, siret').order('name', { ascending: true }),
-      ])
-      if (ch) setChantiers(ch)
-      if (cl) setClients(cl)
+    async function initData() {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) {
+          router.push('/login');
+          return;
+        }
+
+        const { data: profile } = await supabase
+          .from('profiles')
+          .select('organization_id')
+          .eq('id', user.id)
+          .single();
+
+        if (!profile?.organization_id) {
+          router.push('/onboarding');
+          return;
+        }
+
+        const orgId = profile.organization_id;
+
+        // Charger organisation, clients et chantiers en parallèle
+        const [orgRes, clientsRes, chantiersRes] = await Promise.all([
+          supabase.from('organizations').select('*').eq('id', orgId).single(),
+          supabase.from('clients').select('id, name, address').eq('organization_id', orgId),
+          supabase.from('chantiers').select('id, name, client_id').eq('organization_id', orgId),
+        ]);
+
+        if (orgRes.data) setOrganization(orgRes.data);
+        if (clientsRes.data) {
+          setClients(clientsRes.data);
+          if (clientsRes.data.length > 0) setSelectedClientId(clientsRes.data[0].id);
+        }
+        if (chantiersRes.data) {
+          setChantiers(chantiersRes.data);
+          if (chantiersRes.data.length > 0) setSelectedChantierId(chantiersRes.data[0].id);
+        }
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Erreur de chargement');
+      } finally {
+        setLoading(false);
+      }
     }
-    loadRefs()
-  }, [supabase])
 
-  const handleSelectClient = (id: string) => {
-    setSelectedClientId(id)
-    if (id === 'manual') return
-    const c = clients.find((x) => x.id === id)
-    if (!c) return
-    setClientName(c.name || '')
-    setClientEmail(c.email || '')
-    const addr = [c.address, c.postal_code, c.city].filter(Boolean).join(', ')
-    setClientAddress(addr)
-  }
+    initData();
+  }, [supabase, router]);
 
+  // Ajouter / Supprimer / Modifier une ligne
   const addItem = () => {
-    setItems((prev) => [...prev, { designation: '', quantity: 1, unitPrice: 0, vatRate: isAutoliquidation ? 0 : 20 }])
-  }
+    setItems([
+      ...items,
+      {
+        id: String(Date.now()),
+        description: '',
+        quantity: 1,
+        unit: 'm²',
+        unitPriceHt: 0,
+        vatRate: isAutoliquidation ? 0 : 10,
+      },
+    ]);
+  };
 
-  const removeItem = (index: number) => {
-    if (items.length <= 1) return
-    setItems((prev) => prev.filter((_, i) => i !== index))
-  }
-
-  const updateItem = (index: number, field: keyof InvoiceItem, value: string | number) => {
-    setItems((prev) => {
-      const next = [...prev]
-      next[index] = { ...next[index], [field]: value }
-      return next
-    })
-  }
-
-  const totals = useMemo(() => {
-    let ht = 0
-    let vat = 0
-    items.forEach((item) => {
-      const lineHt = round2((Number(item.quantity) || 0) * (Number(item.unitPrice) || 0))
-      const rate = isAutoliquidation ? 0 : Number(item.vatRate) || 0
-      const lineVat = round2(lineHt * (rate / 100))
-      ht += lineHt
-      vat += lineVat
-    })
-    ht = round2(ht)
-    vat = isAutoliquidation ? 0 : round2(vat)
-    return { ht, vat, ttc: round2(ht + vat) }
-  }, [items, isAutoliquidation])
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-
-    if (!clientName.trim()) {
-      setError('Veuillez renseigner le nom du client.')
-      return
+  const removeItem = (id: string) => {
+    if (items.length > 1) {
+      setItems(items.filter((item) => item.id !== id));
     }
+  };
 
-    const validItems = items.filter((i) => (i.designation || '').trim() && Number(i.unitPrice) >= 0)
-    if (validItems.length === 0) {
-      setError('Ajoutez au moins une ligne de prestation avec une désignation.')
-      return
-    }
+  const updateItem = (id: string, field: keyof InvoiceItem, value: string | number) => {
+    setItems(
+      items.map((item) => (item.id === id ? { ...item, [field]: value } : item))
+    );
+  };
 
-    setLoading(true)
-    setError(null)
-    setSuccess(null)
+  // Calculs financiers
+  const totalHt = items.reduce((acc, item) => acc + item.quantity * item.unitPriceHt, 0);
+  
+  const vatDetails = items.reduce((acc, item) => {
+    const itemHt = item.quantity * item.unitPriceHt;
+    const vatAmount = isAutoliquidation ? 0 : itemHt * (item.vatRate / 100);
+    acc[item.vatRate] = (acc[item.vatRate] || 0) + vatAmount;
+    return acc;
+  }, {} as Record<number, number>);
+
+  const totalVat = isAutoliquidation
+    ? 0
+    : Object.values(vatDetails).reduce((acc, val) => acc + val, 0);
+
+  const totalTtc = totalHt + totalVat;
+
+  // Sauvegarde
+  const handleSaveInvoice = async () => {
+    setSaving(true);
+    setError(null);
 
     try {
-      const res = await fetch('/api/invoices/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          docType,
-          clientName: clientName.trim(),
-          clientEmail: clientEmail.trim() || null,
-          clientAddress: clientAddress.trim() || null,
-          chantierId: selectedChantier,
-          issueDate,
-          dueDate: dueDate || null,
-          items: validItems.map((i) => ({
-            designation: i.designation.trim(),
-            description: i.designation.trim(),
-            quantity: Number(i.quantity) || 1,
-            unitPrice: Number(i.unitPrice) || 0,
-            vatRate: isAutoliquidation ? 0 : Number(i.vatRate) || 0,
-          })),
-          isAutoliquidation,
-          decennaleCompany: decennaleCompany.trim() || null,
-          decennalePolicy: decennalePolicy.trim() || null,
-          notes: notes.trim() || null,
-        }),
-      })
+      if (!organization) throw new Error('Organisation introuvable');
+      if (totalHt <= 0) throw new Error('Veuillez saisir un montant valide');
 
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Erreur lors de la création')
+      const selectedClient = clients.find((c) => c.id === selectedClientId);
 
-      setSuccess(data.message)
-      setTimeout(() => router.push('/transactions'), 1400)
+      // Enregistrer comme transaction de revenu
+      const { error: txError } = await supabase.from('transactions').insert({
+        organization_id: organization.id,
+        chantier_id: selectedChantierId || null,
+        transaction_type: 'income',
+        description: `${docType.toUpperCase()} ${invoiceNumber} - ${selectedClient?.name || 'Client'}`,
+        third_party_name: selectedClient?.name || 'Client BTP',
+        amount_ht: +totalHt.toFixed(2),
+        amount_ttc: +totalTtc.toFixed(2),
+        vat_amount: +totalVat.toFixed(2),
+        date: date,
+        payment_method: 'virement',
+        status: docType === 'devis' ? 'pending' : 'valide',
+      });
+
+      if (txError) throw txError;
+
+      setSuccess(true);
+      setTimeout(() => {
+        router.push(selectedChantierId ? `/chantiers/${selectedChantierId}` : '/dashboard');
+      }, 1500);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Erreur lors de la génération de la facture')
+      setError(err instanceof Error ? err.message : 'Erreur lors de la sauvegarde');
     } finally {
-      setLoading(false)
+      setSaving(false);
     }
+  };
+
+  if (loading) {
+    return (
+      <div className="py-24 flex flex-col items-center justify-center gap-3">
+        <Loader2 className="w-8 h-8 text-emerald-600 animate-spin" />
+        <p className="text-sm text-slate-500">Chargement du module de facturation BTP...</p>
+      </div>
+    );
   }
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6 p-4 sm:p-6">
-      <div className="flex items-center gap-4 border-b border-gray-100 pb-4">
-        <Link href="/dashboard">
-          <Button variant="outline" size="icon" className="h-9 w-9">
-            <ArrowLeft className="h-4 w-4" />
-          </Button>
+    <div className="space-y-6 p-4 md:p-8 max-w-5xl mx-auto">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+        <Link
+          href="/dashboard"
+          className="inline-flex items-center gap-2 text-sm text-slate-500 hover:text-slate-900 dark:hover:text-white"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Tableau de bord</span>
         </Link>
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900 tracking-tight">Créer un devis / une facture</h1>
-          <p className="text-sm text-gray-500">Documents BTP conformes : TVA multi-taux, autoliquidation, décennale.</p>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-sm font-medium"
+          >
+            <Printer className="w-4 h-4" />
+            <span>Imprimer / PDF</span>
+          </button>
+        </div>
+      </div>
+
+      <div>
+        <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
+          Édition de Devis & Facture BTP
+        </h1>
+        <p className="text-sm text-slate-500 mt-1">
+          Conforme aux normes du bâtiment (mention décennale, multi-TVA, autoliquidation).
+        </p>
+      </div>
+
+      {/* Paramètres Clés */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1">Type de Document</label>
+            <select
+              value={docType}
+              onChange={(e) => setDocType(e.target.value as 'facture' | 'devis' | 'acompte' | 'solde')}
+              className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-semibold text-emerald-600"
+            >
+              <option value="facture">Facture</option>
+              <option value="devis">Devis</option>
+              <option value="acompte">Facture d&apos;Acompte (30%)</option>
+              <option value="solde">Facture de Solde</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1">Numéro</label>
+            <input
+              type="text"
+              value={invoiceNumber}
+              onChange={(e) => setInvoiceNumber(e.target.value)}
+              className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1">Date d&apos;émission</label>
+            <input
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1">Échéance de paiement</label>
+            <input
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm"
+            />
+          </div>
+        </div>
+
+        {/* Client & Chantier */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1 flex items-center gap-1.5">
+              <User className="w-3.5 h-3.5 text-blue-500" />
+              Client
+            </label>
+            <select
+              value={selectedClientId}
+              onChange={(e) => setSelectedClientId(e.target.value)}
+              className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium"
+            >
+              {clients.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-500 mb-1 flex items-center gap-1.5">
+              <HardHat className="w-3.5 h-3.5 text-amber-500" />
+              Chantier Rattaché
+            </label>
+            <select
+              value={selectedChantierId}
+              onChange={(e) => setSelectedChantierId(e.target.value)}
+              className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium"
+            >
+              <option value="">-- Aucun chantier spécifique --</option>
+              {chantiers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Option Autoliquidation BTP */}
+        <div className="pt-2">
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={isAutoliquidation}
+              onChange={(e) => setIsAutoliquidation(e.target.checked)}
+              className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500"
+            />
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Autoliquidation de la TVA (Sous-traitance BTP - Art. 283-2 nonies du CGI)
+            </span>
+          </label>
+        </div>
+      </div>
+
+      {/* Lignes de Prestation */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+        <div className="flex justify-between items-center">
+          <h2 className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <Calculator className="w-4 h-4 text-emerald-600" />
+            Lignes de prestations & Fournitures
+          </h2>
+          <button
+            type="button"
+            onClick={addItem}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 rounded-lg text-xs font-bold transition-all"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Ajouter une ligne</span>
+          </button>
+        </div>
+
+        <div className="space-y-3">
+          {items.map((item, idx) => (
+            <div
+              key={item.id}
+              className="grid grid-cols-12 gap-2.5 p-3 bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 rounded-xl items-center text-sm"
+            >
+              <div className="col-span-12 md:col-span-5">
+                <input
+                  type="text"
+                  placeholder="Désignation des travaux..."
+                  value={item.description}
+                  onChange={(e) => updateItem(item.id, 'description', e.target.value)}
+                  className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-medium"
+                />
+              </div>
+
+              <div className="col-span-3 md:col-span-2">
+                <input
+                  type="number"
+                  step="0.01"
+                  placeholder="Qté"
+                  value={item.quantity}
+                  onChange={(e) => updateItem(item.id, 'quantity', parseFloat(e.target.value) || 0)}
+                  className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs"
+                />
+              </div>
+
+              <div className="col-span-3 md:col-span-1">
+                <select
+                  value={item.unit}
+                  onChange={(e) => updateItem(item.id, 'unit', e.target.value)}
+                  className="w-full px-2 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs"
+                >
+                  <option value="m²">m²</option>
+                  <option value="ml">ml</option>
+                  <option value="h">h</option>
+                  <option value="u">u</option>
+                  <option value="forfait">forfait</option>
+                  <option value="kg">kg</option>
+                </select>
+              </div>
+
+              <div className="col-span-3 md:col-span-2">
+                <input
+                  type="number"
+                  step="0.01"
+                  placeholder="Prix HT"
+                  value={item.unitPriceHt}
+                  onChange={(e) => updateItem(item.id, 'unitPriceHt', parseFloat(e.target.value) || 0)}
+                  className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold"
+                />
+              </div>
+
+              <div className="col-span-2 md:col-span-1">
+                <select
+                  disabled={isAutoliquidation}
+                  value={isAutoliquidation ? 0 : item.vatRate}
+                  onChange={(e) => updateItem(item.id, 'vatRate', parseFloat(e.target.value) || 0)}
+                  className="w-full px-1.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs"
+                >
+                  <option value="20">20%</option>
+                  <option value="10">10%</option>
+                  <option value="5.5">5.5%</option>
+                  <option value="0">0%</option>
+                </select>
+              </div>
+
+              <div className="col-span-1 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => removeItem(item.id)}
+                  disabled={items.length <= 1}
+                  className="p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-30"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Récapitulatif Totaux */}
+        <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col items-end space-y-1.5 text-sm">
+          <div className="flex justify-between w-64 text-slate-500">
+            <span>Total HT :</span>
+            <span className="font-semibold">{totalHt.toFixed(2)} €</span>
+          </div>
+
+          {!isAutoliquidation && (
+            <div className="flex justify-between w-64 text-slate-500">
+              <span>TVA Totale :</span>
+              <span className="font-semibold">{totalVat.toFixed(2)} €</span>
+            </div>
+          )}
+
+          {isAutoliquidation && (
+            <p className="text-xs text-amber-600 italic">
+              TVA autoliquidée par le preneur (Art. 283-2 nonies du CGI)
+            </p>
+          )}
+
+          <div className="flex justify-between w-64 text-base font-bold text-slate-900 dark:text-white pt-2 border-t border-slate-200 dark:border-slate-700">
+            <span>Net à Payer (TTC) :</span>
+            <span className="text-emerald-600">{totalTtc.toFixed(2)} €</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Mentions Légales BTP Obligatoires */}
+      <div className="bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-900/40 rounded-2xl p-5 space-y-3">
+        <div className="flex items-center gap-2 text-amber-800 dark:text-amber-400 font-semibold text-xs">
+          <ShieldCheck className="w-4 h-4" />
+          <span>Mentions légales obligatoires BTP (Garantie Décennale)</span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div>
+            <label className="block text-slate-500 mb-0.5">Assurance Décennale</label>
+            <input
+              type="text"
+              value={insuranceName}
+              onChange={(e) => setInsuranceName(e.target.value)}
+              className="w-full px-3 py-1.5 bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/60 rounded-lg"
+            />
+          </div>
+
+          <div>
+            <label className="block text-slate-500 mb-0.5">Numéro de Contrat / Police</label>
+            <input
+              type="text"
+              value={insurancePolicy}
+              onChange={(e) => setInsurancePolicy(e.target.value)}
+              className="w-full px-3 py-1.5 bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/60 rounded-lg font-mono"
+            />
+          </div>
         </div>
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2">
-          <AlertCircle className="h-5 w-5 flex-shrink-0" />
+        <div className="p-3 bg-rose-50 text-rose-700 rounded-xl text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 flex-shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
       {success && (
-        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm flex items-center gap-2">
-          <CheckCircle2 className="h-5 w-5 flex-shrink-0" />
-          <span>{success}</span>
+        <div className="p-3 bg-emerald-50 text-emerald-700 rounded-xl text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+          <span>Document enregistré avec succès ! Redirection...</span>
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-6">
-        <div className="bg-white p-6 rounded-2xl border border-gray-200 shadow-sm space-y-4">
-          <h3 className="font-bold text-gray-900 text-base border-b pb-2 flex items-center gap-2">
-            <Building2 className="h-5 w-5 text-amber-600" />
-            Informations générales & client
-          </h3>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <Label>Type de document *</Label>
-              <Select value={docType} onValueChange={(val: 'facture' | 'devis') => setDocType(val)}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="facture">Facture client</SelectItem>
-                  <SelectItem value="devis">Devis travaux BTP</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label>Chantier associé</Label>
-              <Select value={selectedChantier} onValueChange={setSelectedChantier}>
-                <SelectTrigger><SelectValue placeholder="Choisir un chantier..." /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">Aucun chantier</SelectItem>
-                  {chantiers.map((c) => (
-                    <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label className="flex items-center gap-1.5"><Users className="h-3.5 w-3.5" /> Client du carnet</Label>
-            <Select value={selectedClientId} onValueChange={handleSelectClient}>
-              <SelectTrigger><SelectValue placeholder="Sélectionner un client existant..." /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="manual">Saisie manuelle</SelectItem>
-                {clients.map((c) => (
-                  <SelectItem key={c.id} value={c.id}>
-                    {c.name}{c.siret ? ' (Pro)' : ''}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <Label>Nom / Raison sociale *</Label>
-              <Input value={clientName} onChange={(e) => setClientName(e.target.value)} placeholder="ex: M. Martin ou SARL Dupont" required />
-            </div>
-            <div className="space-y-1.5">
-              <Label>E-mail</Label>
-              <Input type="email" value={clientEmail} onChange={(e) => setClientEmail(e.target.value)} placeholder="client@email.fr" />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <Label>Adresse de facturation</Label>
-              <Input value={clientAddress} onChange={(e) => setClientAddress(e.target.value)} placeholder="Adresse complète" />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1.5">
-                <Label>Date d'émission</Label>
-                <Input type="date" value={issueDate} onChange={(e) => setIssueDate(e.target.value)} />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Échéance</Label>
-                <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
-              </div>
-            </div>
-          </div>
-
-          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-start sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-2">
-              <ShieldCheck className="h-4 w-4 text-blue-600 mt-0.5" />
-              <div>
-                <p className="font-semibold text-xs text-gray-900">Autoliquidation TVA (sous-traitance BTP)</p>
-                <p className="text-[11px] text-gray-500">Art. 283-2 nonies du CGI — TVA forcée à 0 % + mention légale auto</p>
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              checked={isAutoliquidation}
-              onChange={(e) => setIsAutoliquidation(e.target.checked)}
-              className="h-4 w-4 text-amber-600 rounded border-gray-300 cursor-pointer"
-            />
-          </div>
-        </div>
-
-        <div className="bg-white p-6 rounded-2xl border border-gray-200 shadow-sm space-y-4">
-          <div className="flex items-center justify-between border-b pb-3">
-            <h3 className="font-bold text-gray-900 text-base flex items-center gap-2">
-              <FileText className="h-5 w-5 text-amber-600" />
-              Prestations & fournitures
-            </h3>
-            <Button type="button" variant="outline" size="sm" onClick={addItem} className="gap-1.5 text-xs">
-              <Plus className="h-3.5 w-3.5" /> Ajouter une ligne
-            </Button>
-          </div>
-
-          <div className="space-y-3">
-            {items.map((item, idx) => (
-              <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-gray-50 p-3 rounded-xl border border-gray-200 text-sm">
-                <div className="col-span-12 sm:col-span-5">
-                  <Input
-                    placeholder="Désignation des travaux ou fournitures..."
-                    value={item.designation}
-                    onChange={(e) => updateItem(idx, 'designation', e.target.value)}
-                  />
-                </div>
-                <div className="col-span-4 sm:col-span-2">
-                  <Input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="Qté"
-                    value={item.quantity}
-                    onChange={(e) => updateItem(idx, 'quantity', parseFloat(e.target.value) || 0)}
-                  />
-                </div>
-                <div className="col-span-4 sm:col-span-2">
-                  <Input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="PU HT (€)"
-                    value={item.unitPrice}
-                    onChange={(e) => updateItem(idx, 'unitPrice', parseFloat(e.target.value) || 0)}
-                  />
-                </div>
-                <div className="col-span-3 sm:col-span-2">
-                  <Select
-                    value={String(item.vatRate)}
-                    onValueChange={(val) => updateItem(idx, 'vatRate', parseFloat(val))}
-                    disabled={isAutoliquidation}
-                  >
-                    <SelectTrigger className="bg-white"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="20">TVA 20%</SelectItem>
-                      <SelectItem value="10">TVA 10% (rénov.)</SelectItem>
-                      <SelectItem value="5.5">TVA 5,5% (RGE)</SelectItem>
-                      <SelectItem value="0">TVA 0%</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="col-span-1 text-right">
-                  <button
-                    type="button"
-                    onClick={() => removeItem(idx)}
-                    disabled={items.length <= 1}
-                    className="p-1 text-gray-400 hover:text-red-600 disabled:opacity-30"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="flex flex-col items-end pt-4 border-t space-y-1 text-sm">
-            <p className="text-gray-600">Total HT : <span className="font-bold text-gray-900">{euro(totals.ht)}</span></p>
-            <p className="text-gray-600">Total TVA : <span className="font-bold text-gray-900">{euro(totals.vat)}</span></p>
-            <p className="text-lg font-extrabold text-amber-700">Total TTC : {euro(totals.ttc)}</p>
-          </div>
-        </div>
-
-        <div className="bg-white p-6 rounded-2xl border border-gray-200 shadow-sm space-y-4">
-          <h3 className="font-bold text-gray-900 text-base border-b pb-2">Mentions légales BTP</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <Label>Assureur décennale</Label>
-              <Input value={decennaleCompany} onChange={(e) => setDecennaleCompany(e.target.value)} placeholder="ex: AXA, MMA, Groupama..." />
-            </div>
-            <div className="space-y-1.5">
-              <Label>N° de police</Label>
-              <Input value={decennalePolicy} onChange={(e) => setDecennalePolicy(e.target.value)} placeholder="ex: 123456789" />
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <Label>Notes / conditions</Label>
-            <textarea
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              rows={3}
-              placeholder="Conditions de paiement, délais, réserves..."
-              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
-            />
-          </div>
-        </div>
-
-        <Button
-          type="submit"
-          disabled={loading}
-          className="w-full bg-amber-600 hover:bg-amber-700 text-white h-12 text-base font-bold shadow-md gap-2 rounded-xl"
-        >
-          {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : <CheckCircle2 className="h-5 w-5" />}
-          Générer {docType === 'devis' ? 'le devis' : 'la facture et enregistrer la recette'}
-        </Button>
-      </form>
+      {/* Bouton de validation final */}
+      <button
+        type="button"
+        disabled={saving || success}
+        onClick={handleSaveInvoice}
+        className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-bold shadow-md transition-all flex items-center justify-center gap-2"
+      >
+        {saving ? (
+          <>
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>Enregistrement en cours...</span>
+          </>
+        ) : (
+          <>
+            <FileText className="w-5 h-5" />
+            <span>Valider et Enregistrer le {docType === 'devis' ? 'Devis' : 'la Facture'} ({totalTtc.toFixed(2)} €)</span>
+          </>
+        )}
+      </button>
     </div>
-  )
+  );
 }
