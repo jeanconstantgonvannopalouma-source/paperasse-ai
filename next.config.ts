@@ -1,8 +1,5 @@
 import type { NextConfig } from 'next'
 
-const nextConfig: NextConfig = {
-  // Configuration Turbopack
-  turbopack: {},
-}
+const nextConfig: NextConfig = {}
 
 export default nextConfig

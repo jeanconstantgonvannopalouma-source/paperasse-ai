@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { Smartphone, Download, X, Share, Monitor, CheckCircle2 } from 'lucide-react'
+import { Smartphone, Download, X, Share } from 'lucide-react'
 
 type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>
@@ -11,16 +11,13 @@ type BeforeInstallPromptEvent = Event & {
 
 export function PwaBanner() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null)
-  const [isStandalone, setIsInstalled] = useState(false)
+  const [isStandalone, setIsInstalled] = useState(
+    typeof window !== 'undefined' && window.matchMedia('(display-mode: standalone)').matches
+  )
   const [showModal, setShowModal] = useState(false)
   const [dismissed, setDismissed] = useState(false)
 
   useEffect(() => {
-    // Vérifier si l'app est déjà installée
-    if (window.matchMedia('(display-mode: standalone)').matches) {
-      setIsInstalled(true)
-    }
-
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault()
       setDeferredPrompt(e as BeforeInstallPromptEvent)
@@ -57,7 +54,7 @@ export function PwaBanner() {
               Installer Paperasse.ai sur votre téléphone
             </h3>
             <p className="text-xs text-slate-300 mt-0.5">
-              Accédez à vos chantiers et scannez vos tickets en 1 clic depuis votre écran d'accueil.
+              Accédez à vos chantiers et scannez vos tickets en 1 clic depuis votre écran d&apos;accueil.
             </p>
           </div>
         </div>
@@ -69,7 +66,7 @@ export function PwaBanner() {
             className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs gap-2"
           >
             <Download className="h-4 w-4" />
-            Installer l'application
+            Installer l&apos;application
           </Button>
           <button
             onClick={() => setDismissed(true)}
@@ -104,7 +101,7 @@ export function PwaBanner() {
                   1. Appuyez sur le bouton <strong>Partager</strong> <Share className="h-3.5 w-3.5 inline text-blue-600" /> en bas de votre écran.
                 </p>
                 <p className="text-slate-600">
-                  2. Choisissez <strong>"Sur l'écran d'accueil"</strong>.
+                  2. Choisissez <strong>&quot;Sur l&apos;écran d&apos;accueil&quot;</strong>.
                 </p>
               </div>
 
@@ -116,7 +113,7 @@ export function PwaBanner() {
                   1. Appuyez sur les <strong>3 petits points ⋮</strong> en haut à droite.
                 </p>
                 <p className="text-slate-600">
-                  2. Cliquez sur <strong>"Installer l'application"</strong> ou "Ajouter à l'écran d'accueil".
+                  2. Cliquez sur <strong>&quot;Installer l&apos;application&quot;</strong> ou &quot;Ajouter à l&apos;écran d&apos;accueil&quot;.
                 </p>
               </div>
 
@@ -125,13 +122,13 @@ export function PwaBanner() {
                   💻 Sur Ordinateur (Chrome / Edge) :
                 </p>
                 <p className="text-slate-600">
-                  Cliquez sur l'icône d'installation <strong>⊕</strong> dans la barre d'adresse de votre navigateur en haut à droite.
+                  Cliquez sur l&apos;icône d&apos;installation <strong>⊕</strong> dans la barre d&apos;adresse de votre navigateur en haut à droite.
                 </p>
               </div>
             </div>
 
             <Button onClick={() => setShowModal(false)} className="w-full bg-slate-900 text-white font-semibold">
-              J'ai compris
+              J&apos;ai compris
             </Button>
           </div>
         </div>

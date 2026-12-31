@@ -1,43 +1,39 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+# See https://github.com/github/gitignore/blob/master/Next.gitignore
+# Next.js Gitignore
 
-# dependencies
-/node_modules
-/.pnp
-.pnp.*
-.yarn/*
-!.yarn/patches
-!.yarn/plugins
-!.yarn/releases
-!.yarn/versions
+# Production build output
+.next
+/out
 
-# testing
-/coverage
+# Dependency lockfile artifacts
+yarn.lock
+p-lock.lock
 
-# next.js
-/.next/
-/out/
+# Environment variables
+.env.local
+.env.*.local
 
-# production
-/build
-
-# misc
-.DS_Store
-*.pem
-
-# debug
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
-
-# env files (can opt-in for committing if needed)
-.env*
-
-# vercel
+# Vercel
 .vercel
 
-# typescript
+# Debug
+node_modules/
+/.cache
+
+# Misc
+/turbopack.*
+/dist/
+/dist-ssr/
+
+# IDE
+.vscode/
+.idea/
 *.tsbuildinfo
-next-env.d.ts
+*.tbsx
 
-.vercel
+# Logs
+logs/
+*.log
+
+# Vercel Blob Store
+blobs/

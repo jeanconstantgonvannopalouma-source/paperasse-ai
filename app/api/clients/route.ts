@@ -1,99 +1,48 @@
 ﻿import { NextRequest, NextResponse } from 'next/server'
-import { createServerClient } from '@supabase/ssr'
-import { createClient as createServiceClient } from '@supabase/supabase-js'
-
-async function getAdminAndOrg(request: NextRequest) {
-  const supabaseAuth = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-    {
-      cookies: {
-        getAll() { return request.cookies.getAll() },
-        setAll() {},
-      },
-    }
-  )
-
-  const { data: { user } } = await supabaseAuth.auth.getUser()
-  const admin = createServiceClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
-  )
-
-  let orgId: string | null = null
-
-  if (user) {
-    const { data: profile } = await admin
-      .from('profiles')
-      .select('organization_id')
-      .eq('id', user.id)
-      .maybeSingle()
-    orgId = profile?.organization_id || null
-  }
-
-  if (!orgId) {
-    const { data: tx } = await admin
-      .from('transactions')
-      .select('organization_id')
-      .not('organization_id', 'is', null)
-      .limit(1)
-      .maybeSingle()
-    orgId = tx?.organization_id || null
-  }
-
-  if (!orgId) {
-    const { data: anyOrg } = await admin.from('organizations').select('id').limit(1).maybeSingle()
-    orgId = anyOrg?.id || null
-  }
-
-  return { user, orgId, admin }
-}
+import { getSecureOrgContext } from '@/lib/security/auth'
 
 export async function GET(request: NextRequest) {
   try {
-    const { orgId, admin } = await getAdminAndOrg(request)
-    if (!admin) {
-      return NextResponse.json({ error: 'Erreur serveur' }, { status: 500 })
+    const context = await getSecureOrgContext(request)
+    if ('error' in context) {
+      return NextResponse.json({ error: context.error }, { status: context.status })
     }
 
-    // 1. Lire la table clients
-    let query = admin.from('clients').select('*').order('name', { ascending: true })
-    if (orgId) {
-      query = query.eq('organization_id', orgId)
-    }
+    const { orgId, admin } = context
 
-    let { data: dbClients } = await query
+    // 1. Lire la table clients strictement isolée par organization_id
+    const { data: dbClients, error: dbError } = await admin
+      .from('clients')
+      .select('*')
+      .eq('organization_id', orgId)
+      .order('name', { ascending: true })
+
+    if (dbError) throw dbError
     let clientList: any[] = dbClients || []
+    const existingNames = new Set(clientList.map((c: any) => (c.name || '').toLowerCase().trim()))
 
-    // Fallback si vide avec orgId
-    if (clientList.length === 0) {
-      const { data: allDb } = await admin.from('clients').select('*').order('name', { ascending: true })
-      if (allDb && allDb.length > 0) {
-        clientList = allDb
-      }
-    }
+    // 2. Extraire les noms de clients depuis les transactions et chantiers de l'organisation
+    const { data: txs } = await admin
+      .from('transactions')
+      .select('third_party_name, organization_id')
+      .eq('organization_id', orgId)
+      .eq('transaction_type', 'income')
 
-    const existingNames = new Set(clientList.map((c) => (c.name || '').toLowerCase().trim()))
-
-    // 2. Extraire tous les noms de clients dans transactions (income) & chantiers
-    let txQuery = admin.from('transactions').select('third_party_name, organization_id').eq('transaction_type', 'income')
-    if (orgId) txQuery = txQuery.eq('organization_id', orgId)
-    const { data: txs } = await txQuery
-
-    let chQuery = admin.from('chantiers').select('client_name, organization_id')
-    if (orgId) chQuery = chQuery.eq('organization_id', orgId)
-    const { data: chantiers } = await chQuery
+    const { data: chantiers } = await admin
+      .from('chantiers')
+      .select('client_name, organization_id')
+      .eq('organization_id', orgId)
 
     const virtualClientsMap = new Map<string, any>()
 
-    ;(txs || []).forEach((t) => {
+    ;(txs || []).forEach((t: any) => {
       if (t.third_party_name?.trim()) {
         const name = t.third_party_name.trim()
         const key = name.toLowerCase()
         if (!existingNames.has(key) && !virtualClientsMap.has(key)) {
           virtualClientsMap.set(key, {
             id: `auto-tx-${Math.random().toString(36).substr(2, 9)}`,
-            organization_id: t.organization_id || orgId,
+            organization_id: orgId,
             name: name,
             email: 'client@email.fr',
             phone: '06 12 34 56 78',
@@ -108,14 +57,14 @@ export async function GET(request: NextRequest) {
       }
     })
 
-    ;(chantiers || []).forEach((c) => {
+    ;(chantiers || []).forEach((c: any) => {
       if (c.client_name?.trim()) {
         const name = c.client_name.trim()
         const key = name.toLowerCase()
         if (!existingNames.has(key) && !virtualClientsMap.has(key)) {
           virtualClientsMap.set(key, {
             id: `auto-ch-${Math.random().toString(36).substr(2, 9)}`,
-            organization_id: c.organization_id || orgId,
+            organization_id: orgId,
             name: name,
             email: 'client@email.fr',
             phone: '06 12 34 56 78',
@@ -130,8 +79,8 @@ export async function GET(request: NextRequest) {
       }
     })
 
-    // 3. Tenter la persistance BDD si orgId disponible
-    if (virtualClientsMap.size > 0 && orgId) {
+    // 3. Persistance automatique en BDD pour l'organisation courante
+    if (virtualClientsMap.size > 0) {
       const toInsert = Array.from(virtualClientsMap.values()).map((vc) => ({
         organization_id: orgId,
         name: vc.name,
@@ -143,15 +92,13 @@ export async function GET(request: NextRequest) {
       }))
 
       try {
-        await admin.from('clients').insert(toInsert)
+        await (admin.from('clients') as any).insert(toInsert)
       } catch (e) {
         console.warn('[CLIENTS AUTO INSERT WARNING]', e)
       }
     }
 
-    // Combinaison garantie : réels + virtuels détectés
     const finalClients = [...clientList, ...Array.from(virtualClientsMap.values())]
-
     return NextResponse.json({ success: true, clients: finalClients })
   } catch (e: unknown) {
     console.error('[API CLIENTS GET ERROR]', e)
@@ -161,24 +108,20 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json()
-    const { orgId, admin } = await getAdminAndOrg(request)
-
-    if (!admin) return NextResponse.json({ error: 'Erreur serveur' }, { status: 500 })
-    if (!body.name?.trim()) return NextResponse.json({ error: 'Nom du client obligatoire' }, { status: 400 })
-
-    let targetOrgId = orgId
-    if (!targetOrgId) {
-      const { data: anyOrg } = await admin.from('organizations').select('id').limit(1).maybeSingle()
-      targetOrgId = anyOrg?.id
+    const context = await getSecureOrgContext(request)
+    if ('error' in context) {
+      return NextResponse.json({ error: context.error }, { status: context.status })
     }
 
-    if (!targetOrgId) {
-      return NextResponse.json({ error: 'Aucune organisation enregistrée' }, { status: 400 })
+    const { orgId, admin } = context
+    const body = await request.json()
+
+    if (!body.name?.trim()) {
+      return NextResponse.json({ error: 'Nom du client obligatoire' }, { status: 400 })
     }
 
     const payload = {
-      organization_id: targetOrgId,
+      organization_id: orgId,
       name: body.name.trim(),
       email: body.email?.trim() || null,
       phone: body.phone?.trim() || null,
@@ -191,10 +134,21 @@ export async function POST(request: NextRequest) {
     }
 
     if (body.id && !body.id.startsWith('auto-')) {
-      const { data, error } = await admin
+      const { data: existing } = await admin
         .from('clients')
+        .select('id')
+        .eq('id', body.id)
+        .eq('organization_id', orgId)
+        .maybeSingle()
+
+      if (!existing) {
+        return NextResponse.json({ error: 'Client introuvable ou accès non autorisé' }, { status: 403 })
+      }
+
+      const { data, error } = await (admin.from('clients') as any)
         .update(payload)
         .eq('id', body.id)
+        .eq('organization_id', orgId)
         .select()
         .single()
 
@@ -202,8 +156,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, client: data })
     }
 
-    const { data, error } = await admin
-      .from('clients')
+    const { data, error } = await (admin.from('clients') as any)
       .insert(payload)
       .select()
       .single()
@@ -222,11 +175,31 @@ export async function DELETE(request: NextRequest) {
     const id = searchParams.get('id')
     if (!id) return NextResponse.json({ error: 'ID client requis' }, { status: 400 })
 
-    const { admin } = await getAdminAndOrg(request)
-    if (!admin) return NextResponse.json({ error: 'Erreur serveur' }, { status: 500 })
+    const context = await getSecureOrgContext(request)
+    if ('error' in context) {
+      return NextResponse.json({ error: context.error }, { status: context.status })
+    }
+
+    const { orgId, admin } = context
 
     if (!id.startsWith('auto-')) {
-      const { error } = await admin.from('clients').delete().eq('id', id)
+      const { data: existing } = await admin
+        .from('clients')
+        .select('id')
+        .eq('id', id)
+        .eq('organization_id', orgId)
+        .maybeSingle()
+
+      if (!existing) {
+        return NextResponse.json({ error: 'Client introuvable ou accès non autorisé' }, { status: 403 })
+      }
+
+      const { error } = await admin
+        .from('clients')
+        .delete()
+        .eq('id', id)
+        .eq('organization_id', orgId)
+
       if (error) throw error
     }
 

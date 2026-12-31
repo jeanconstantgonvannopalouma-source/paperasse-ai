@@ -24,8 +24,8 @@ Réponds UNIQUEMENT avec un JSON valide (sans markdown) :
 
 function getGeminiKey(): string {
   const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.OPENAI_API_KEY
-  if (!key) {
-    throw new Error("Clé API Gemini manquante. Veuillez ajouter GEMINI_API_KEY dans les variables d'environnement Vercel.")
+  if (!key || key.trim() === '' || key.includes('your_') || key.includes('placeholder')) {
+    throw new Error("Clé API Gemini ou OpenAI invalide ou manquante. Veuillez configurer GEMINI_API_KEY ou OPENAI_API_KEY dans .env.local")
   }
   return key.trim()
 }
