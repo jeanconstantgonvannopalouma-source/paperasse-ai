@@ -33,7 +33,7 @@ export default function SignupPage() {
           email,
           password,
           options: {
-            emailRedirectTo: `${window.location.origin}/api/auth/callback`,
+            emailRedirectTo: `${window.location.origin}/api/auth/callback`.replace(/\\/g, ''),
           },
         })
         signUpError = res.error
