@@ -1,368 +1,509 @@
-﻿'use client'
+﻿'use client';
 
-import { useCallback, useEffect, useState } from 'react'
-import Link from 'next/link'
-import { createClient } from '@/lib/supabase/client'
-import { useAuth } from '@/hooks/use-auth'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import {
-  Loader2, Plus, Search, MapPin, HardHat, X, Pencil, Trash2, RefreshCw,
-  ExternalLink, User, AlertCircle, Calendar, TrendingDown, PieChart, ArrowUpRight
-} from 'lucide-react'
-
-type ChantierStatus = 'brouillon' | 'en_cours' | 'termine' | 'facture' | 'archive'
-
-interface Chantier {
-  id: string
-  name: string
-  client_name: string | null
-  address: string | null
-  city: string | null
-  postal_code: string | null
-  status: ChantierStatus
-  start_date: string | null
-  end_date: string | null
-  budget_ht: number | null
-}
-
-interface ChantierStats {
-  expense: number
-  income: number
-}
-
-function formatCurrency(amount: number | null | undefined): string {
-  if (amount === null || amount === undefined || Number.isNaN(Number(amount))) return '0,00 €'
-  return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' }).format(Number(amount))
-}
-
-function formatDate(dateString: string | null): string {
-  if (!dateString) return '—'
-  return new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(dateString))
-}
-
-const statusConfig: Record<ChantierStatus, { label: string; className: string }> = {
-  brouillon: { label: 'Brouillon / Devis', className: 'bg-gray-100 text-gray-700 border-gray-200' },
-  en_cours: { label: 'En cours', className: 'bg-blue-50 text-blue-700 border-blue-200' },
-  termine: { label: 'Terminé (À facturer)', className: 'bg-amber-50 text-amber-700 border-amber-200' },
-  facture: { label: 'Facturé & Soldé', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  archive: { label: 'Archivé', className: 'bg-slate-100 text-slate-500 border-slate-200' },
-}
+import { useState, useEffect } from 'react';
+import { createBrowserClient } from '@supabase/ssr';
+import Link from 'next/link';
+import { 
+  HardHat, 
+  Plus, 
+  Search, 
+  TrendingUp, 
+  TrendingDown, 
+  AlertTriangle, 
+  CheckCircle2, 
+  Clock, 
+  MapPin, 
+  User, 
+  Euro, 
+  Loader2, 
+  X, 
+  Building2,
+  Calendar,
+  ArrowUpRight
+} from 'lucide-react';
 
 export default function ChantiersPage() {
-  const { user } = useAuth()
-  const supabase = createClient()
+  const [loading, setLoading] = useState(true);
+  const [chantiers, setChantiers] = useState<any[]>([]);
+  const [clients, setClients] = useState<any[]>([]);
+  const [transactions, setTransactions] = useState<any[]>([]);
+  const [organizationId, setOrganizationId] = useState<string>('');
 
-  const [chantiers, setChantiers] = useState<Chantier[]>([])
-  const [statsMap, setStatsMap] = useState<Record<string, ChantierStats>>({})
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [modalError, setModalError] = useState<string | null>(null)
-  const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState('all')
-  const [showModal, setShowModal] = useState(false)
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
+  // Filtres
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'paused' | 'completed'>('active');
 
-  const [form, setForm] = useState({
-    name: '', client_name: '', address: '', city: '', postal_code: '',
-    status: 'en_cours' as ChantierStatus, start_date: '', end_date: '', budget_ht: '', notes: '',
-  })
+  // Modal Nouveau Chantier
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  
+  const [newChantier, setNewChantier] = useState({
+    name: '',
+    client_id: '',
+    address: '',
+    budget: '',
+    status: 'active',
+  });
 
-  const loadData = useCallback(async () => {
-    setLoading(true)
-    setError(null)
+  const supabase = createBrowserClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co',
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key'
+  );
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  async function loadData() {
     try {
-      const res = await fetch('/api/chantiers')
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Erreur chargement chantiers')
-      setChantiers(data.chantiers || [])
-      setStatsMap(data.stats || {})
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Erreur de chargement')
-      setChantiers([])
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('organization_id')
+        .eq('id', user.id)
+        .single();
+
+      if (!profile?.organization_id) return;
+      setOrganizationId(profile.organization_id);
+
+      const [chantiersRes, clientsRes, txRes] = await Promise.all([
+        supabase
+          .from('chantiers')
+          .select('*, clients(id, name)')
+          .eq('organization_id', profile.organization_id)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('clients')
+          .select('id, name')
+          .eq('organization_id', profile.organization_id)
+          .order('name', { ascending: true }),
+        supabase
+          .from('transactions')
+          .select('*')
+          .eq('organization_id', profile.organization_id)
+      ]);
+
+      if (chantiersRes.data) setChantiers(chantiersRes.data);
+      if (clientsRes.data) setClients(clientsRes.data);
+      if (txRes.data) setTransactions(txRes.data);
+    } catch (err) {
+      console.error(err);
     } finally {
-      setLoading(false)
+      setLoading(false);
     }
-  }, [])
-
-  useEffect(() => { loadData() }, [loadData])
-
-  const handleOpenModal = (c?: Chantier) => {
-    setModalError(null)
-    if (c) {
-      setEditingId(c.id)
-      setForm({
-        name: c.name || '', client_name: c.client_name || '', address: c.address || '', city: c.city || '', postal_code: c.postal_code || '',
-        status: c.status || 'en_cours',
-        start_date: c.start_date ? String(c.start_date).slice(0, 10) : '',
-        end_date: c.end_date ? String(c.end_date).slice(0, 10) : '',
-        budget_ht: c.budget_ht != null ? String(c.budget_ht) : '',
-        notes: '',
-      })
-    } else {
-      setEditingId(null)
-      setForm({
-        name: '', client_name: '', address: '', city: '', postal_code: '',
-        status: 'en_cours', start_date: '', end_date: '', budget_ht: '', notes: '',
-      })
-    }
-    setShowModal(true)
   }
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!form.name.trim()) { setModalError('Le nom du chantier est obligatoire.'); return }
-    setSaving(true)
-    setModalError(null)
+  // Calculs financiers par chantier
+  const chantiersWithStats = chantiers.map((c) => {
+    const cTx = transactions.filter((t) => t.chantier_id === c.id);
+
+    const totalIncomes = cTx
+      .filter((t) => t.transaction_type === 'income')
+      .reduce((sum, t) => sum + (Number(t.amount_ht) || Number(t.amount_ttc) || 0), 0);
+
+    const totalExpenses = cTx
+      .filter((t) => t.transaction_type === 'expense')
+      .reduce((sum, t) => sum + (Number(t.amount_ht) || Number(t.amount_ttc) || 0), 0);
+
+    const budget = Number(c.budget) || 0;
+    const margin = totalIncomes - totalExpenses;
+    const budgetSpentPercent = budget > 0 ? (totalExpenses / budget) * 100 : 0;
+    const isOverBudget = budget > 0 && totalExpenses > budget;
+
+    return {
+      ...c,
+      totalIncomes,
+      totalExpenses,
+      budget,
+      margin,
+      budgetSpentPercent,
+      isOverBudget,
+    };
+  });
+
+  // Filtrage
+  const filteredChantiers = chantiersWithStats.filter((c) => {
+    const matchesSearch =
+      c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (c.clients?.name && c.clients.name.toLowerCase().includes(searchQuery.toLowerCase())) ||
+      (c.address && c.address.toLowerCase().includes(searchQuery.toLowerCase()));
+
+    if (!matchesSearch) return false;
+    if (statusFilter === 'all') return true;
+    return (c.status || 'active') === statusFilter;
+  });
+
+  // KPIs Globaux
+  const totalBudgets = chantiersWithStats.reduce((sum, c) => sum + c.budget, 0);
+  const totalIncomesAll = chantiersWithStats.reduce((sum, c) => sum + c.totalIncomes, 0);
+  const totalExpensesAll = chantiersWithStats.reduce((sum, c) => sum + c.totalExpenses, 0);
+  const totalMarginAll = totalIncomesAll - totalExpensesAll;
+  const countOverBudget = chantiersWithStats.filter((c) => c.isOverBudget).length;
+
+  // Création d'un nouveau chantier
+  const handleCreateChantier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newChantier.name.trim()) return;
+
+    setCreating(true);
+    setModalError(null);
+
     try {
-      const res = await fetch('/api/chantiers', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: editingId, ...form }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Erreur sauvegarde')
-      setShowModal(false)
-      await loadData()
+      const { data, error } = await supabase.from('chantiers').insert({
+        organization_id: organizationId,
+        name: newChantier.name.trim(),
+        client_id: newChantier.client_id || null,
+        address: newChantier.address.trim() || null,
+        budget: parseFloat(newChantier.budget) || 0,
+        status: newChantier.status,
+      }).select().single();
+
+      if (error) throw error;
+
+      setIsModalOpen(false);
+      setNewChantier({ name: '', client_id: '', address: '', budget: '', status: 'active' });
+      await loadData();
     } catch (err: unknown) {
-      setModalError(err instanceof Error ? err.message : 'Erreur sauvegarde')
+      setModalError(err instanceof Error ? err.message : 'Erreur lors de la création');
     } finally {
-      setSaving(false)
+      setCreating(false);
     }
+  };
+
+  if (loading) {
+    return (
+      <div className="py-24 flex flex-col items-center justify-center gap-3">
+        <Loader2 className="w-8 h-8 text-amber-500 animate-spin" />
+        <p className="text-sm text-slate-500">Chargement de vos chantiers...</p>
+      </div>
+    );
   }
-
-  const handleDelete = async (id: string, name: string) => {
-    if (!window.confirm(`Supprimer le chantier "${name}" ?`)) return
-    try {
-      const res = await fetch(`/api/chantiers?id=${id}`, { method: 'DELETE' })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error || 'Erreur suppression')
-      await loadData()
-    } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Erreur suppression')
-    }
-  }
-
-  const filtered = chantiers.filter((c) => {
-    const q = search.toLowerCase()
-    const okQ = !q || c.name.toLowerCase().includes(q) || (c.client_name || '').toLowerCase().includes(q) || (c.city || '').toLowerCase().includes(q)
-    const okS = statusFilter === 'all' || c.status === statusFilter
-    return okQ && okS
-  })
-
-  const totalBudget = chantiers.reduce((a, c) => a + Number(c.budget_ht || 0), 0)
-  const active = chantiers.filter((c) => c.status === 'en_cours').length
-  const done = chantiers.filter((c) => c.status === 'termine' || c.status === 'facture').length
 
   return (
-    <div className="space-y-6 p-4 sm:p-6 max-w-7xl mx-auto">
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 border-b border-gray-100 pb-4">
+    <div className="space-y-6 p-4 md:p-8 max-w-7xl mx-auto">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-2xl lg:text-3xl font-bold text-gray-900 tracking-tight">Chantiers & Projets</h1>
-          <p className="text-sm text-gray-500 mt-1">Gérez vos travaux, pilotez vos budgets et suivez votre rentabilité.</p>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white flex items-center gap-2.5">
+            <HardHat className="w-7 h-7 text-amber-500" />
+            Gestion des Chantiers
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Pilotez vos budgets, vos marges et l&apos;avancement financier de chaque projet BTP.
+          </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={loadData} disabled={loading} className="gap-2 text-gray-500 hover:text-gray-900">
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin text-amber-600' : ''}`} /> Actualiser
-          </Button>
-          <Button onClick={() => handleOpenModal()} className="bg-amber-600 hover:bg-amber-700 text-white gap-2 font-medium">
-            <Plus className="h-4 w-4" /> Nouveau chantier
-          </Button>
+
+        <button
+          type="button"
+          onClick={() => setIsModalOpen(true)}
+          className="inline-flex items-center gap-2 px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-sm font-bold shadow-sm transition-all"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Nouveau Chantier</span>
+        </button>
+      </div>
+
+      {/* 4 KPIs Globaux */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <span className="text-xs text-slate-500 block">Budgets Alloués Totaux</span>
+          <span className="text-xl font-bold text-slate-900 dark:text-white mt-1 block">
+            {totalBudgets.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
+          </span>
+          <span className="text-xs text-slate-400 block mt-1">{chantiers.length} chantiers au total</span>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <span className="text-xs text-slate-500 block">Total Facturé Réel</span>
+          <span className="text-xl font-bold text-emerald-600 mt-1 block">
+            {totalIncomesAll.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
+          </span>
+          <span className="text-xs text-slate-400 block mt-1">Recettes cumulées</span>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <span className="text-xs text-slate-500 block">Marge Brute Cumulée</span>
+          <span className={`text-xl font-bold mt-1 block ${totalMarginAll >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+            {totalMarginAll.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
+          </span>
+          <span className="text-xs text-slate-400 block mt-1">
+            Dépenses : {totalExpensesAll.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
+          </span>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <span className="text-xs text-slate-500 block">Alertes Dépassement</span>
+          <span className={`text-xl font-bold mt-1 block ${countOverBudget > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+            {countOverBudget} chantier(s)
+          </span>
+          <span className="text-xs text-slate-400 block mt-1">
+            {countOverBudget > 0 ? 'Dépenses > Budget prévu' : 'Tous les budgets respectés'}
+          </span>
         </div>
       </div>
 
-      {error && (
-        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex gap-2 items-center">
-          <AlertCircle className="h-5 w-5" /> {error}
+      {/* Barre de Recherche & Onglets Filtres */}
+      <div className="flex flex-col sm:flex-row justify-between items-center gap-3">
+        {/* Recherche */}
+        <div className="relative w-full sm:w-80">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            placeholder="Rechercher un chantier, client, adresse..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full pl-9 pr-4 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
+          />
         </div>
-      )}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-2xl border shadow-sm">
-          <p className="text-xs font-bold text-gray-400 uppercase">Total Chantiers</p>
-          <p className="text-3xl font-black mt-1">{chantiers.length}</p>
-        </div>
-        <div className="bg-white p-5 rounded-2xl border shadow-sm border-blue-200/60 bg-blue-50/10">
-          <p className="text-xs font-bold text-blue-500 uppercase">Actifs en cours</p>
-          <p className="text-3xl font-black text-blue-700 mt-1">{active}</p>
-        </div>
-        <div className="bg-white p-5 rounded-2xl border shadow-sm border-emerald-200/60 bg-emerald-50/10">
-          <p className="text-xs font-bold text-emerald-500 uppercase">À facturer / Terminés</p>
-          <p className="text-3xl font-black text-emerald-700 mt-1">{done}</p>
-        </div>
-        <div className="bg-white p-5 rounded-2xl border shadow-sm">
-          <p className="text-xs font-bold text-gray-400 uppercase">Budget Cumulé HT</p>
-          <p className="text-3xl font-black mt-1">{formatCurrency(totalBudget)}</p>
+        {/* Filtres Statuts */}
+        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => setStatusFilter('active')}
+            className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+              statusFilter === 'active'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            En cours
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter('paused')}
+            className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+              statusFilter === 'paused'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            En pause
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter('completed')}
+            className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+              statusFilter === 'completed'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Terminés
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter('all')}
+            className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+              statusFilter === 'all'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Tous ({chantiers.length})
+          </button>
         </div>
       </div>
 
-      <div className="bg-white p-4 rounded-xl border flex flex-col sm:flex-row gap-3 shadow-sm">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-          <Input className="pl-9" placeholder="Rechercher un chantier, client, ville..." value={search} onChange={(e) => setSearch(e.target.value)} />
-        </div>
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[200px]"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Tous les statuts</SelectItem>
-            <SelectItem value="en_cours">En cours</SelectItem>
-            <SelectItem value="termine">Terminé</SelectItem>
-            <SelectItem value="facture">Facturé</SelectItem>
-            <SelectItem value="brouillon">Brouillon</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-
-      {loading ? (
-        <div className="bg-white p-16 rounded-2xl border text-center">
-          <Loader2 className="h-8 w-8 animate-spin text-amber-600 mx-auto" />
-        </div>
-      ) : filtered.length === 0 ? (
-        <div className="bg-white p-16 rounded-2xl border text-center space-y-4">
-          <HardHat className="h-10 w-10 text-amber-600 mx-auto" />
-          <h3 className="text-lg font-bold">Aucun chantier trouvé</h3>
-          <Button onClick={() => handleOpenModal()} className="bg-amber-600 hover:bg-amber-700 text-white">Créer un chantier</Button>
+      {/* Grille des Chantiers */}
+      {filteredChantiers.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-800 rounded-2xl p-12 text-center space-y-3">
+          <HardHat className="w-12 h-12 text-slate-400 mx-auto" />
+          <p className="text-slate-700 dark:text-slate-300 font-medium">Aucun chantier trouvé</p>
+          <p className="text-xs text-slate-400">Créez un nouveau chantier pour suivre sa rentabilité en direct.</p>
+          <button
+            type="button"
+            onClick={() => setIsModalOpen(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Nouveau Chantier</span>
+          </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          {filtered.map((c) => {
-            const st = statsMap[c.id] || { expense: 0, income: 0 }
-            
-            // LOGIQUE FINANCIÈRE RÉPARÉE
-            const budgetInit = Number(c.budget_ht || 0)
-            const factureReal = st.income
-            const expense = st.expense
-            
-            // La base de calcul : Si on a facturé, c'est la vérité. Sinon, on se base sur le budget.
-            const referenceBase = factureReal > 0 ? factureReal : budgetInit
-            const margin = referenceBase - expense
-            
-            // Pourcentage
-            const margePct = referenceBase > 0 ? (margin / referenceBase) * 100 : 0
-            const consoPct = referenceBase > 0 ? Math.min(100, (expense / referenceBase) * 100) : 0
-            const reste = referenceBase - expense
-
-            const cfg = statusConfig[c.status] || statusConfig.en_cours
-
-            return (
-              <div key={c.id} className="bg-white p-5 rounded-2xl border shadow-sm space-y-4 group">
-                <div className="flex justify-between items-start gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 mb-1">
-                      <h3 className="font-bold text-lg text-gray-900 truncate">{c.name}</h3>
-                      <span className={`text-[10px] uppercase font-bold px-2 py-0.5 rounded-full border shrink-0 ${cfg.className}`}>{cfg.label}</span>
-                    </div>
-                    <div className="flex flex-wrap gap-3 text-xs text-gray-500 font-medium">
-                      <span className="flex items-center gap-1"><User className="h-3.5 w-3.5" />{c.client_name || 'Client N/C'}</span>
-                      {(c.city || c.postal_code) && <span className="flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />{c.city} {c.postal_code}</span>}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {filteredChantiers.map((chantier) => (
+            <Link
+              key={chantier.id}
+              href={`/chantiers/${chantier.id}`}
+              className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-500 dark:hover:border-amber-500 rounded-2xl p-5 shadow-sm transition-all flex flex-col justify-between"
+            >
+              <div className="space-y-3">
+                <div className="flex justify-between items-start gap-2">
+                  <div>
+                    <h3 className="font-bold text-slate-900 dark:text-white group-hover:text-amber-600 transition-colors">
+                      {chantier.name}
+                    </h3>
+                    <div className="flex items-center gap-2 mt-1 text-xs text-slate-400">
+                      <User className="w-3.5 h-3.5" />
+                      <span>{chantier.clients?.name || 'Client particulier'}</span>
                     </div>
                   </div>
-                  <div className="flex gap-1 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity">
-                    <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-gray-500 hover:text-blue-600 hover:bg-blue-50" onClick={() => handleOpenModal(c)}><Pencil className="h-4 w-4" /></Button>
-                    <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-gray-500 hover:text-red-600 hover:bg-red-50" onClick={() => handleDelete(c.id, c.name)}><Trash2 className="h-4 w-4" /></Button>
-                    <Link href={`/chantiers/${c.id}`}><Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-gray-500 hover:text-amber-600 hover:bg-amber-50"><ExternalLink className="h-4 w-4" /></Button></Link>
-                  </div>
+
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                      chantier.status === 'completed'
+                        ? 'bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300'
+                        : chantier.status === 'paused'
+                        ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300'
+                        : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                    }`}
+                  >
+                    {chantier.status === 'completed' ? 'Terminé' : chantier.status === 'paused' ? 'En pause' : 'En cours'}
+                  </span>
                 </div>
 
-                {/* NOUVEAU TABLEAU DE RENTABILITÉ LOGIQUE */}
-                <div className="bg-gray-50 rounded-xl p-4 border grid grid-cols-4 gap-3 text-sm">
-                  <div>
-                    <p className="text-[10px] uppercase text-gray-500 font-semibold mb-0.5">Budget Initial</p>
-                    <p className="font-bold text-gray-600">{formatCurrency(budgetInit)}</p>
-                  </div>
-                  <div>
-                    <p className="text-[10px] uppercase text-blue-600 font-semibold flex items-center gap-1 mb-0.5"><ArrowUpRight className="h-3 w-3"/> Facturé</p>
-                    <p className="font-bold text-blue-700">{formatCurrency(factureReal)}</p>
-                  </div>
-                  <div>
-                    <p className="text-[10px] uppercase text-orange-600 font-semibold flex items-center gap-1 mb-0.5"><TrendingDown className="h-3 w-3" /> Dépenses</p>
-                    <p className="font-bold text-orange-600">{formatCurrency(expense)}</p>
-                  </div>
-                  <div>
-                    <p className="text-[10px] uppercase text-emerald-600 font-semibold flex items-center gap-1 mb-0.5"><PieChart className="h-3 w-3" /> Marge</p>
-                    <div className="flex items-center gap-1.5">
-                      <p className={`font-bold ${margin >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>{formatCurrency(margin)}</p>
-                      {referenceBase > 0 && <span className={`text-[9px] px-1 rounded font-bold ${margePct >= 15 ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>{margePct.toFixed(0)}%</span>}
-                    </div>
-                  </div>
-                </div>
+                {chantier.address && (
+                  <p className="text-xs text-slate-500 flex items-center gap-1.5 truncate">
+                    <MapPin className="w-3.5 h-3.5 flex-shrink-0 text-slate-400" />
+                    <span className="truncate">{chantier.address}</span>
+                  </p>
+                )}
 
-                {referenceBase > 0 && (
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-[10px] font-bold text-gray-500 uppercase tracking-wider">
-                      <span>Dépenses : {consoPct.toFixed(0)}%</span>
-                      <span className={reste < 0 ? 'text-red-600' : ''}>Marge Restante : {formatCurrency(reste)}</span>
+                {/* Jauge Budgétaire */}
+                {chantier.budget > 0 && (
+                  <div className="pt-2 space-y-1.5">
+                    <div className="flex justify-between text-xs text-slate-500">
+                      <span>Dépensé : {chantier.totalExpenses.toLocaleString('fr-FR')} €</span>
+                      <span>Budget : {chantier.budget.toLocaleString('fr-FR')} €</span>
                     </div>
-                    <div className="h-2 bg-gray-200 rounded-full overflow-hidden flex">
-                      <div className={`h-full ${consoPct > 90 ? 'bg-red-500' : consoPct > 75 ? 'bg-amber-400' : 'bg-emerald-500'}`} style={{ width: `${consoPct}%` }} />
+                    <div className="w-full bg-slate-100 dark:bg-slate-800 h-2 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all rounded-full ${
+                          chantier.isOverBudget
+                            ? 'bg-rose-500'
+                            : chantier.budgetSpentPercent >= 80
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500'
+                        }`}
+                        style={{ width: `${Math.min(chantier.budgetSpentPercent, 100)}%` }}
+                      />
                     </div>
                   </div>
                 )}
               </div>
-            )
-          })}
+
+              {/* Footer Carte */}
+              <div className="mt-5 pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-between items-center text-xs">
+                <span className="text-slate-400">Marge brute</span>
+                <span className={`font-bold flex items-center gap-1 ${chantier.margin >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                  {chantier.margin.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </span>
+              </div>
+            </Link>
+          ))}
         </div>
       )}
 
-      {/* Modal identique... */}
-      {showModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
-            <div className="px-6 py-4 border-b flex justify-between items-center bg-gray-50">
-              <h3 className="font-bold flex items-center gap-2"><HardHat className="h-5 w-5 text-amber-600" />{editingId ? 'Modifier le chantier' : 'Nouveau chantier'}</h3>
-              <button onClick={() => setShowModal(false)}><X className="h-5 w-5 text-gray-400" /></button>
+      {/* 🏗️ Modal Création Rapide de Chantier */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95">
+            <div className="flex justify-between items-center pb-3 border-b border-slate-100 dark:border-slate-800">
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <HardHat className="w-5 h-5 text-amber-500" />
+                Nouveau Projet de Chantier
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
-            <form onSubmit={handleSave} className="p-6 space-y-4 overflow-y-auto text-sm">
-              {modalError && <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs">{modalError}</div>}
-              <div className="space-y-1.5">
-                <Label>Nom du chantier *</Label>
-                <Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+
+            <form onSubmit={handleCreateChantier} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                  Nom du Chantier *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: Rénovation Cuisine Dupont, Toiture Villa Martin..."
+                  value={newChantier.name}
+                  onChange={(e) => setNewChantier({ ...newChantier, name: e.target.value })}
+                  className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm"
+                />
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label>Client</Label>
-                  <Input value={form.client_name} onChange={(e) => setForm({ ...form, client_name: e.target.value })} />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Client Associé
+                  </label>
+                  <select
+                    value={newChantier.client_id}
+                    onChange={(e) => setNewChantier({ ...newChantier, client_id: e.target.value })}
+                    className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm"
+                  >
+                    <option value="">-- Sans client / Particulier --</option>
+                    {clients.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <div className="space-y-1.5">
-                  <Label>Statut</Label>
-                  <Select value={form.status} onValueChange={(v: ChantierStatus) => setForm({ ...form, status: v })}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="brouillon">Brouillon</SelectItem>
-                      <SelectItem value="en_cours">En cours</SelectItem>
-                      <SelectItem value="termine">Terminé</SelectItem>
-                      <SelectItem value="facture">Facturé</SelectItem>
-                    </SelectContent>
-                  </Select>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">
+                    Budget Prévisionnel (€ HT)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="Ex: 15000"
+                    value={newChantier.budget}
+                    onChange={(e) => setNewChantier({ ...newChantier, budget: e.target.value })}
+                    className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-semibold"
+                  />
                 </div>
               </div>
-              <div className="grid grid-cols-3 gap-3">
-                <div className="space-y-1.5">
-                  <Label>Budget HT (€)</Label>
-                  <Input type="number" step="0.01" value={form.budget_ht} onChange={(e) => setForm({ ...form, budget_ht: e.target.value })} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Début</Label>
-                  <Input type="date" value={form.start_date} onChange={(e) => setForm({ ...form, start_date: e.target.value })} />
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Fin</Label>
-                  <Input type="date" value={form.end_date} onChange={(e) => setForm({ ...form, end_date: e.target.value })} />
-                </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 mb-1">
+                  Adresse du Chantier (pour GPS / Waze)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: 12 Rue des Artisans, 75001 Paris"
+                  value={newChantier.address}
+                  onChange={(e) => setNewChantier({ ...newChantier, address: e.target.value })}
+                  className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-sm"
+                />
               </div>
-              <div className="flex justify-end gap-2 pt-2 border-t">
-                <Button type="button" variant="ghost" onClick={() => setShowModal(false)}>Annuler</Button>
-                <Button type="submit" disabled={saving} className="bg-amber-600 hover:bg-amber-700 text-white">
-                  {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Enregistrer'}
-                </Button>
+
+              {modalError && (
+                <p className="text-xs text-rose-600 bg-rose-50 p-2.5 rounded-xl">{modalError}</p>
+              )}
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  className="flex-1 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className="flex-1 py-2.5 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5"
+                >
+                  {creating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Créer le Chantier</span>
+                </button>
               </div>
             </form>
           </div>
         </div>
       )}
     </div>
-  )
+  );
 }
