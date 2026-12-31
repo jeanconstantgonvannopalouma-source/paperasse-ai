@@ -38,9 +38,7 @@
       "source": "/api/:path*",
       "destination": "/api/$1",
       "permanent": true
-    }
-  ],
-  "rewrites": [
+    },
     {
       "source": "/api/clients",
       "destination": "/api/clients",
