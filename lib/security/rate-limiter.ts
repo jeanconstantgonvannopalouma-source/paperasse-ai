@@ -3,7 +3,7 @@
  * - Identifiants par tenant (organization_id) + IP
  * - Fenêtres glissantes pour éviter les chevauchements
  * - Prêt pour Redis/Upstash en production
- * - Nettoyage automatique avec rétention intelligente
+ * - Nettoyage manuel à appeler depuis un cron job ou un middleware
  */
 
 import type { NextRequest } from 'next/server'
@@ -29,7 +29,7 @@ export const DEFAULT_RATE_LIMITS: Record<string, RateLimitConfig> = {
   // Webhooks (Stripe, Supabase)
   webhook: { maxRequests: 60, windowMs: 60_000, name: 'Webhooks' },
   // Création de ressources
-  create: { maxRequests: 50, windowMs: 60_000, name: 'Création de ressources' },
+  create: { maxRequests: 50, windowMs: 60_000, name: 'Création de ressources' }
 }
 
 // ============================================
@@ -78,6 +78,7 @@ export interface RateLimitResult {
 
 // ============================================
 // Vérifie si une requête est autorisee selon le rate limit
+// À appeler dans chaque route API handler
 // ============================================
 export function checkRateLimit(
   request: NextRequest,
@@ -109,9 +110,11 @@ export function checkRateLimit(
 }
 
 // ============================================
-// Nettoie les entrees expirees du store (a appeler periodiquement)
+// Nettoie les entrees expirees du store
+// À appeler périodiquement (via cron job, middleware, ou tâche planifiée)
+// Retourne le nombre d'entrées nettoyées
 // ============================================
-export function cleanupRateLimits(): number {
+function cleanupRateLimits(): number {
   const now = Date.now()
   let cleaned = 0
 
@@ -126,11 +129,7 @@ export function cleanupRateLimits(): number {
   return cleaned
 }
 
-// Nettoyage automatique toutes les 10 minutes
-setInterval(() => {
-  try {
-    cleanupRateLimits()
-  } catch {
-    // Ignorer leserreurs en environnement non standard
-  }
-}, 10 * 60 * 1000)
+// ============================================
+// Export utilitaires
+// ============================================
+export { cleanupRateLimits }
