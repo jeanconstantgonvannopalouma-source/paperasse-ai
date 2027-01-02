@@ -1,467 +1,456 @@
 ﻿'use client';
 
-import { useState, useEffect } from 'react';
-import { createBrowserClient } from '@supabase/ssr';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import { 
-  FileText, 
-  Plus, 
-  Search, 
-  Clock, 
-  CheckCircle2, 
-  AlertTriangle, 
-  Send, 
-  Euro, 
-  HardHat, 
-  User, 
+  Building2, 
+  ArrowLeft, 
   Printer, 
-  Loader2, 
-  X, 
-  MessageSquare,
-  Mail,
-  Copy,
-  ChevronRight
+  Download, 
+  Percent, 
+  ShieldCheck, 
+  Calculator, 
+  Plus, 
+  Trash2, 
+  CheckCircle2, 
+  Sparkles,
+  Layers,
+  FileCheck2
 } from 'lucide-react';
 
-export default function InvoicesHubPage() {
-  const [loading, setLoading] = useState(true);
-  const [transactions, setTransactions] = useState<any[]>([]);
-  const [chantiers, setChantiers] = useState<any[]>([]);
-  const [organization, setOrganization] = useState<any>(null);
+export const dynamic = 'force-dynamic';
 
-  // Filtres
-  const [tab, setTab] = useState<'factures' | 'devis'>('factures');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'unpaid' | 'paid' | 'late'>('all');
+interface LotSituation {
+  id: string;
+  designation: string;
+  montantDevisHt: number;
+  avancementPrecedent: number; // en %
+  avancementActuel: number;    // en %
+  tauxTva: number;
+}
 
-  // Modal de Relance
-  const [selectedInvoice, setSelectedInvoice] = useState<any | null>(null);
-  const [copiedReminder, setCopiedReminder] = useState(false);
+export default function FactureSituationPage() {
+  // Métadonnées de la situation
+  const [numeroSituation, setNumeroSituation] = useState(2);
+  const [chantierNom, setChantierNom] = useState('Rénovation Maison Individuelle - Lot Électricité & Plomberie');
+  const [clientNom, setClientNom] = useState('M. et Mme Alexandre Martin');
+  const [clientAdresse, setClientAdresse] = useState('14 Avenue des Tilleuls, 69006 Lyon');
+  const [dateSituation, setDateSituation] = useState(new Date().toISOString().split('T')[0]);
+  const [devisReference, setDevisReference] = useState('DEV-2025-042');
+  
+  // Options légales BTP
+  const [appliquerRetenueGarantie, setAppliquerRetenueGarantie] = useState(true); // 5% légale
+  const [tauxRetenue, setTauxRetenue] = useState(5);
 
-  const supabase = createBrowserClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co',
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key'
-  );
+  // Lignes de lots
+  const [lots, setLots] = useState<LotSituation[]>([
+    {
+      id: '1',
+      designation: 'Lot 1 - Démolition, dépose réseau existant et évacuation gravats',
+      montantDevisHt: 3500,
+      avancementPrecedent: 100,
+      avancementActuel: 100,
+      tauxTva: 10,
+    },
+    {
+      id: '2',
+      designation: 'Lot 2 - Réfection réseau plomberie sanitaire, pose ballon thermo & nourrices',
+      montantDevisHt: 8200,
+      avancementPrecedent: 40,
+      avancementActuel: 80,
+      tauxTva: 10,
+    },
+    {
+      id: '3',
+      designation: 'Lot 3 - Remplacement tableau électrique et tirage de lignes conformes NFC 15-100',
+      montantDevisHt: 6400,
+      avancementPrecedent: 20,
+      avancementActuel: 65,
+      tauxTva: 10,
+    },
+    {
+      id: '4',
+      designation: 'Lot 4 - Pose appareillage haut de gamme et raccordement cuisine',
+      montantDevisHt: 2800,
+      avancementPrecedent: 0,
+      avancementActuel: 15,
+      tauxTva: 20,
+    },
+  ]);
 
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  async function loadData() {
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
-
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('organization_id')
-        .eq('id', user.id)
-        .single();
-
-      if (!profile?.organization_id) return;
-
-      const [orgRes, txRes, chantiersRes] = await Promise.all([
-        supabase.from('organizations').select('*').eq('id', profile.organization_id).single(),
-        supabase
-          .from('transactions')
-          .select('*, chantiers(id, name, clients(name, phone, email))')
-          .eq('organization_id', profile.organization_id)
-          .eq('transaction_type', 'income')
-          .order('date', { ascending: false }),
-        supabase.from('chantiers').select('id, name').eq('organization_id', profile.organization_id)
-      ]);
-
-      if (orgRes.data) setOrganization(orgRes.data);
-      if (txRes.data) setTransactions(txRes.data);
-      if (chantiersRes.data) setChantiers(chantiersRes.data);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  // Marquer une facture comme payée / encaissée
-  const handleMarkAsPaid = async (txId: string) => {
-    try {
-      const { error } = await supabase
-        .from('transactions')
-        .update({ status: 'valide' })
-        .eq('id', txId);
-
-      if (error) throw error;
-      await loadData();
-    } catch (err) {
-      console.error(err);
-    }
+  // Ajouter un nouveau lot
+  const ajouterLot = () => {
+    setLots([
+      ...lots,
+      {
+        id: Date.now().toString(),
+        designation: 'Nouveau lot de travaux',
+        montantDevisHt: 1000,
+        avancementPrecedent: 0,
+        avancementActuel: 50,
+        tauxTva: 10,
+      },
+    ]);
   };
 
-  // Calculs sur les factures émises
-  const now = new Date();
-  const invoicesWithMeta = transactions.map((tx) => {
-    const isDevis = tx.description?.toLowerCase().includes('devis');
-    const isPaid = tx.status === 'valide';
-    
-    // Échéance théorique : 30 jours après la date de facturation
-    const invoiceDate = tx.date ? new Date(tx.date) : new Date();
-    const dueDate = new Date(invoiceDate.getTime() + 30 * 24 * 60 * 60 * 1000);
-    const isLate = !isPaid && now > dueDate && !isDevis;
-    const daysLate = isLate ? Math.floor((now.getTime() - dueDate.getTime()) / (1000 * 60 * 60 * 24)) : 0;
-
-    return {
-      ...tx,
-      isDevis,
-      isPaid,
-      isLate,
-      daysLate,
-      dueDate,
-    };
-  });
-
-  // Séparation Factures et Devis
-  const currentItems = invoicesWithMeta.filter((item) => (tab === 'devis' ? item.isDevis : !item.isDevis));
-
-  // Filtrage
-  const filteredList = currentItems.filter((item) => {
-    const matchesSearch =
-      (item.description && item.description.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (item.third_party_name && item.third_party_name.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (item.chantiers?.name && item.chantiers.name.toLowerCase().includes(searchQuery.toLowerCase()));
-
-    if (!matchesSearch) return false;
-    if (statusFilter === 'paid' && !item.isPaid) return false;
-    if (statusFilter === 'unpaid' && item.isPaid) return false;
-    if (statusFilter === 'late' && !item.isLate) return false;
-
-    return true;
-  });
-
-  // 4 KPIs Financiers Facturation
-  const facturesOnly = invoicesWithMeta.filter((i) => !i.isDevis);
-  const totalBilledTTC = facturesOnly.reduce((sum, i) => sum + (Number(i.amount_ttc) || 0), 0);
-  const totalPaidTTC = facturesOnly.filter((i) => i.isPaid).reduce((sum, i) => sum + (Number(i.amount_ttc) || 0), 0);
-  const totalPendingTTC = facturesOnly.filter((i) => !i.isPaid).reduce((sum, i) => sum + (Number(i.amount_ttc) || 0), 0);
-  const totalLateTTC = facturesOnly.filter((i) => i.isLate).reduce((sum, i) => sum + (Number(i.amount_ttc) || 0), 0);
-  const lateCount = facturesOnly.filter((i) => i.isLate).length;
-
-  // Modèle de message de relance
-  const getReminderText = (invoice: any) => {
-    const clientName = invoice.chantiers?.clients?.name || invoice.third_party_name || 'Madame, Monsieur';
-    const amount = (Number(invoice.amount_ttc) || 0).toFixed(2);
-    return `Bonjour ${clientName},\n\nSauf erreur de notre part, nous n'avons pas encore reçu le règlement de la facture (${amount} € TTC) relative aux travaux pour ${organization?.name || 'notre entreprise'}.\n\nPourriez-vous procéder à son virement dès que possible ?\n\nBien cordialement,\n${organization?.name || 'Votre artisan'}`;
+  const supprimerLot = (id: string) => {
+    setLots(lots.filter(l => l.id !== id));
   };
 
-  const copyReminder = () => {
-    if (!selectedInvoice) return;
-    navigator.clipboard.writeText(getReminderText(selectedInvoice));
-    setCopiedReminder(true);
-    setTimeout(() => setCopiedReminder(false), 3000);
+  const updateLot = (id: string, field: keyof LotSituation, value: any) => {
+    setLots(lots.map(l => l.id === id ? { ...l, [field]: value } : l));
   };
 
-  if (loading) {
-    return (
-      <div className="py-24 flex flex-col items-center justify-center gap-3">
-        <Loader2 className="w-8 h-8 text-emerald-600 animate-spin" />
-        <p className="text-sm text-slate-500">Chargement de votre carnet de facturation...</p>
-      </div>
-    );
-  }
+  // ========================================================
+  // CALCULS COMPTABLES BTP DE LA SITUATION
+  // ========================================================
+  const totalMarcheDevisHt = lots.reduce((acc, l) => acc + l.montantDevisHt, 0);
+
+  // Montant cumulé réalisé jusqu'à cette situation
+  const totalCumuleRealiseHt = lots.reduce((acc, l) => {
+    return acc + (l.montantDevisHt * (l.avancementActuel / 100));
+  }, 0);
+
+  // Montant déjà facturé lors des situations antérieures
+  const totalDejaFactureHt = lots.reduce((acc, l) => {
+    return acc + (l.montantDevisHt * (l.avancementPrecedent / 100));
+  }, 0);
+
+  // Montant net HT de la situation du mois
+  const montantNetSituationHt = Math.max(0, totalCumuleRealiseHt - totalDejaFactureHt);
+
+  // Retenue de garantie (5% sur le net du mois si activée)
+  const montantRetenueGarantie = appliquerRetenueGarantie 
+    ? (montantNetSituationHt * (tauxRetenue / 100)) 
+    : 0;
+
+  const montantBaseApresRetenueHt = montantNetSituationHt - montantRetenueGarantie;
+
+  // Calcul TVA moyen / pondéré
+  const montantTva = lots.reduce((acc, l) => {
+    const lotPartMoisHt = (l.montantDevisHt * (l.avancementActuel - l.avancementPrecedent)) / 100;
+    if (lotPartMoisHt <= 0) return acc;
+    return acc + (lotPartMoisHt * (l.tauxTva / 100));
+  }, 0);
+
+  const montantTotalTtc = montantBaseApresRetenueHt + montantTva;
+  const avancementGlobalPourcentage = totalMarcheDevisHt > 0 
+    ? Math.round((totalCumuleRealiseHt / totalMarcheDevisHt) * 100) 
+    : 0;
 
   return (
-    <div className="space-y-6 p-4 md:p-8 max-w-7xl mx-auto">
+    <div className="p-4 sm:p-8 max-w-6xl mx-auto space-y-8">
+      
       {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <Link 
+            href="/factures" 
+            className="p-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-slate-400 hover:text-white transition-colors"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </Link>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                Avancement de Travaux BTP
+              </span>
+              <span className="text-xs text-slate-400">Norme AFNOR NF P 03-001</span>
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-white mt-1">
+              Facture de Situation N°{numeroSituation}
+            </h1>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <button 
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors"
+          >
+            <Printer className="w-4 h-4" />
+            Imprimer / PDF
+          </button>
+          <button 
+            type="button"
+            className="inline-flex items-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 text-sm font-bold px-5 py-2.5 rounded-xl shadow-lg shadow-amber-500/20 transition-all hover:scale-[1.02]"
+          >
+            <FileCheck2 className="w-4 h-4" />
+            Enregistrer la Situation
+          </button>
+        </div>
+      </div>
+
+      {/* Résumé de l'Avancement Global du Chantier */}
+      <div className="bg-slate-900 border border-slate-800 p-6 rounded-3xl relative overflow-hidden">
+        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 relative z-10">
+          <div>
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Progression Globale du Marché</span>
+            <div className="text-3xl font-black text-white mt-1 flex items-baseline gap-2">
+              <span>{avancementGlobalPourcentage}%</span>
+              <span className="text-xs font-normal text-slate-400">
+                ({totalCumuleRealiseHt.toLocaleString('fr-FR')} € HT réalisés sur {totalMarcheDevisHt.toLocaleString('fr-FR')} € HT devisés)
+              </span>
+            </div>
+          </div>
+
+          <div className="flex gap-4 sm:gap-8">
+            <div className="text-right">
+              <span className="text-xs text-slate-400 block">Déjà facturé antérieur</span>
+              <span className="text-base font-bold text-slate-300">
+                {totalDejaFactureHt.toLocaleString('fr-FR')} € HT
+              </span>
+            </div>
+            <div className="text-right">
+              <span className="text-xs text-amber-400 font-bold block">À payer sur Situation N°{numeroSituation}</span>
+              <span className="text-xl font-black text-amber-400">
+                {montantTotalTtc.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} € TTC
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Barre de jauge de progression */}
+        <div className="w-full bg-slate-950 h-3 rounded-full mt-6 overflow-hidden p-0.5 border border-slate-800">
+          <div 
+            className="bg-gradient-to-r from-amber-500 to-amber-300 h-full rounded-full transition-all duration-500"
+            style={{ width: `${Math.min(100, avancementGlobalPourcentage)}%` }}
+          />
+        </div>
+      </div>
+
+      {/* Formulaire Général de la Situation */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 bg-slate-900/60 p-6 rounded-3xl border border-slate-800">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white flex items-center gap-2.5">
-            <FileText className="w-7 h-7 text-emerald-600" />
-            Facturation & Relances Clients
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Suivez vos encaissements, vos devis et relancez les factures impayées en 1 clic.
-          </p>
+          <label className="text-xs font-semibold text-slate-400 block mb-1">Chantier rattaché</label>
+          <input
+            type="text"
+            value={chantierNom}
+            onChange={(e) => setChantierNom(e.target.value)}
+            className="w-full bg-slate-950 border border-slate-800 text-white rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:border-amber-500"
+          />
         </div>
 
-        <Link
-          href="/factures/nouvelle"
-          className="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold shadow-sm transition-all"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Créer une Facture / Devis</span>
-        </Link>
-      </div>
-
-      {/* 4 KPIs Trésorerie Client */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
-          <span className="text-xs text-slate-500 block">Total Facturé (TTC)</span>
-          <span className="text-2xl font-bold text-slate-900 dark:text-white mt-1 block">
-            {totalBilledTTC.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
-          </span>
-          <span className="text-xs text-slate-400 block mt-1">{facturesOnly.length} factures émises</span>
+        <div>
+          <label className="text-xs font-semibold text-slate-400 block mb-1">Client / Maître d'ouvrage</label>
+          <input
+            type="text"
+            value={clientNom}
+            onChange={(e) => setClientNom(e.target.value)}
+            className="w-full bg-slate-950 border border-slate-800 text-white rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:border-amber-500"
+          />
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
-          <span className="text-xs text-slate-500 block">Encaissé sur le compte</span>
-          <span className="text-2xl font-bold text-emerald-600 mt-1 block">
-            {totalPaidTTC.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
-          </span>
-          <span className="text-xs text-slate-400 block mt-1">Règlements reçus</span>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
-          <span className="text-xs text-slate-500 block">Reste à Encaisser</span>
-          <span className="text-2xl font-bold text-blue-600 mt-1 block">
-            {totalPendingTTC.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
-          </span>
-          <span className="text-xs text-slate-400 block mt-1">Factures en attente</span>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
-          <span className="text-xs text-slate-500 block">Retards de Paiement</span>
-          <span className={`text-2xl font-bold mt-1 block ${lateCount > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-            {totalLateTTC.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
-          </span>
-          <span className="text-xs text-slate-400 block mt-1">
-            {lateCount > 0 ? `🚨 ${lateCount} facture(s) en retard !` : 'Zéro impayé en retard'}
-          </span>
+        <div>
+          <label className="text-xs font-semibold text-slate-400 block mb-1">Devis de référence BTP</label>
+          <input
+            type="text"
+            value={devisReference}
+            onChange={(e) => setDevisReference(e.target.value)}
+            className="w-full bg-slate-950 border border-slate-800 text-white rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:border-amber-500"
+          />
         </div>
       </div>
 
-      {/* Onglets Factures vs Devis & Filtres */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-        {/* Switch Principal */}
-        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+      {/* ======================================================== */}
+      {/* TABLEAU DE DÉCOMPTE D'AVANCEMENT PAR LOT                 */}
+      {/* ======================================================== */}
+      <div className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-xl">
+        <div className="p-6 border-b border-slate-800 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Layers className="w-5 h-5 text-amber-400" />
+            <h2 className="text-lg font-bold text-white">Décomposition des Lots & Pourcentages d'Avancement</h2>
+          </div>
           <button
             type="button"
-            onClick={() => { setTab('factures'); setStatusFilter('all'); }}
-            className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${
-              tab === 'factures'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
-            }`}
+            onClick={ajouterLot}
+            className="inline-flex items-center gap-1.5 text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-400 px-3 py-1.5 rounded-lg transition-colors border border-slate-700"
           >
-            Factures ({facturesOnly.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => { setTab('devis'); setStatusFilter('all'); }}
-            className={`px-4 py-2 rounded-lg text-xs font-bold transition-all ${
-              tab === 'devis'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            Devis & Acomptes ({invoicesWithMeta.filter((i) => i.isDevis).length})
+            <Plus className="w-3.5 h-3.5" />
+            Ajouter un Lot
           </button>
         </div>
 
-        {/* Recherche et Sous-Filtres */}
-        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-          <div className="relative flex-1 sm:w-64">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Rechercher client, numéro..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-4 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs focus:ring-2 focus:ring-emerald-500"
-            />
-          </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-slate-950 text-slate-400 text-[11px] uppercase tracking-wider border-b border-slate-800">
+              <tr>
+                <th className="py-3 px-4">Désignation du Lot / Ouvrage</th>
+                <th className="py-3 px-4 text-right">Devis Total HT</th>
+                <th className="py-3 px-4 text-center">Avanc. Préc. (%)</th>
+                <th className="py-3 px-4 text-center">Avanc. Actuel (%)</th>
+                <th className="py-3 px-4 text-right">Cumul Réalisé HT</th>
+                <th className="py-3 px-4 text-right">Net du Mois HT</th>
+                <th className="py-3 px-4 text-center">TVA</th>
+                <th className="py-3 px-4 text-center">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/60 font-medium">
+              {lots.map((lot) => {
+                const cumulLotHt = lot.montantDevisHt * (lot.avancementActuel / 100);
+                const moisLotHt = Math.max(0, cumulLotHt - (lot.montantDevisHt * (lot.avancementPrecedent / 100)));
 
-          {tab === 'factures' && (
-            <select
-              value={statusFilter}
-              onChange={(e: any) => setStatusFilter(e.target.value)}
-              className="px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-emerald-500"
-            >
-              <option value="all">Tous les états</option>
-              <option value="late">🚨 En Retard uniquement</option>
-              <option value="unpaid">⏳ En Attente</option>
-              <option value="paid">✅ Payées</option>
-            </select>
-          )}
+                return (
+                  <tr key={lot.id} className="hover:bg-slate-800/30 transition-colors">
+                    <td className="py-3.5 px-4 min-w-[280px]">
+                      <input
+                        type="text"
+                        value={lot.designation}
+                        onChange={(e) => updateLot(lot.id, 'designation', e.target.value)}
+                        className="w-full bg-transparent border-0 text-white font-semibold text-sm focus:ring-0 p-0"
+                      />
+                    </td>
+
+                    <td className="py-3.5 px-4 text-right">
+                      <input
+                        type="number"
+                        value={lot.montantDevisHt}
+                        onChange={(e) => updateLot(lot.id, 'montantDevisHt', parseFloat(e.target.value) || 0)}
+                        className="w-24 text-right bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-white"
+                      />
+                    </td>
+
+                    <td className="py-3.5 px-4 text-center">
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={lot.avancementPrecedent}
+                        onChange={(e) => updateLot(lot.id, 'avancementPrecedent', parseFloat(e.target.value) || 0)}
+                        className="w-16 text-center bg-slate-950/60 border border-slate-800 rounded-lg px-2 py-1 text-xs text-slate-400"
+                      />
+                      <span className="text-xs text-slate-500 ml-1">%</span>
+                    </td>
+
+                    <td className="py-3.5 px-4 text-center">
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={lot.avancementActuel}
+                        onChange={(e) => updateLot(lot.id, 'avancementActuel', parseFloat(e.target.value) || 0)}
+                        className="w-16 text-center bg-amber-500/10 border border-amber-500/30 font-bold rounded-lg px-2 py-1 text-xs text-amber-400"
+                      />
+                      <span className="text-xs text-amber-400 ml-1">%</span>
+                    </td>
+
+                    <td className="py-3.5 px-4 text-right font-semibold text-slate-300">
+                      {cumulLotHt.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
+                    </td>
+
+                    <td className="py-3.5 px-4 text-right font-bold text-amber-400">
+                      {moisLotHt.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
+                    </td>
+
+                    <td className="py-3.5 px-4 text-center">
+                      <select
+                        value={lot.tauxTva}
+                        onChange={(e) => updateLot(lot.id, 'tauxTva', parseFloat(e.target.value))}
+                        className="bg-slate-950 border border-slate-800 text-xs rounded-lg px-2 py-1 text-white"
+                      >
+                        <option value="10">10%</option>
+                        <option value="20">20%</option>
+                        <option value="5.5">5.5%</option>
+                        <option value="0">0%</option>
+                      </select>
+                    </td>
+
+                    <td className="py-3.5 px-4 text-center">
+                      <button
+                        type="button"
+                        onClick={() => supprimerLot(lot.id)}
+                        className="text-slate-500 hover:text-red-400 transition-colors p-1"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       </div>
 
-      {/* Liste des Factures / Devis */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
-        {filteredList.length === 0 ? (
-          <div className="p-12 text-center space-y-3">
-            <FileText className="w-12 h-12 text-slate-400 mx-auto" />
-            <p className="text-slate-700 dark:text-slate-300 font-medium">Aucun document dans cette sélection</p>
-            <p className="text-xs text-slate-400">Émettez une facture ou un devis pour votre prochain chantier.</p>
-            <Link
-              href="/factures/nouvelle"
-              className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Créer maintenant</span>
-            </Link>
-          </div>
-        ) : (
-          <div className="divide-y divide-slate-100 dark:divide-slate-800">
-            {filteredList.map((item) => (
-              <div
-                key={item.id}
-                className="p-4 md:p-5 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors"
-              >
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-slate-900 dark:text-white text-sm">
-                      {item.description || 'Facture BTP'}
-                    </span>
-
-                    {/* Statut Badge */}
-                    {item.isPaid ? (
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 flex items-center gap-1">
-                        <CheckCircle2 className="w-3 h-3" />
-                        Payée
-                      </span>
-                    ) : item.isLate ? (
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 flex items-center gap-1 animate-pulse">
-                        <AlertTriangle className="w-3 h-3" />
-                        Retard {item.daysLate}j
-                      </span>
-                    ) : (
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 flex items-center gap-1">
-                        <Clock className="w-3 h-3" />
-                        En attente
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                    <span>Date : {item.date ? new Date(item.date).toLocaleDateString('fr-FR') : '-'}</span>
-                    <span>•</span>
-                    <span className="flex items-center gap-1 text-slate-700 dark:text-slate-300 font-medium">
-                      <User className="w-3.5 h-3.5 text-blue-500" />
-                      {item.chantiers?.clients?.name || item.third_party_name || 'Client BTP'}
-                    </span>
-                    {item.chantiers?.name && (
-                      <>
-                        <span>•</span>
-                        <span className="flex items-center gap-1 text-amber-600 font-medium">
-                          <HardHat className="w-3.5 h-3.5" />
-                          {item.chantiers.name}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between md:justify-end gap-3 w-full md:w-auto">
-                  <div className="text-right">
-                    <span className="font-bold text-slate-900 dark:text-white text-base block font-mono">
-                      {(Number(item.amount_ttc) || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
-                    </span>
-                    <span className="text-[11px] text-slate-400 block font-mono">
-                      HT : {(Number(item.amount_ht) || Number(item.amount_ttc) || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
-                    </span>
-                  </div>
-
-                  {/* Boutons d'Action Rapide */}
-                  <div className="flex items-center gap-1.5">
-                    {!item.isPaid && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleMarkAsPaid(item.id)}
-                          className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 rounded-xl text-xs font-bold transition-all"
-                        >
-                          Encaissé
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setSelectedInvoice(item)}
-                          className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1"
-                        >
-                          <Send className="w-3 h-3" />
-                          <span>Relancer</span>
-                        </button>
-                      </>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => window.print()}
-                      className="p-2 text-slate-400 hover:text-slate-600 rounded-xl"
-                      title="Imprimer"
-                    >
-                      <Printer className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* 🚨 Modal de Relance Facture Impayée */}
-      {selectedInvoice && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95">
-            <div className="flex justify-between items-center pb-3 border-b border-slate-100 dark:border-slate-800">
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Send className="w-5 h-5 text-emerald-600" />
-                Relancer le Client
-              </h2>
-              <button
-                type="button"
-                onClick={() => setSelectedInvoice(null)}
-                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg"
-              >
-                <X className="w-5 h-5" />
-              </button>
+      {/* ======================================================== */}
+      {/* TOTAUX & RETENUE DE GARANTIE LÉGALE 5%                    */}
+      {/* ======================================================== */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        
+        {/* Paramètres Retenue de Garantie (Loi 1971) */}
+        <div className="lg:col-span-6 bg-slate-900 border border-slate-800 p-6 rounded-3xl space-y-4">
+          <div className="flex items-center gap-3">
+            <ShieldCheck className="w-6 h-6 text-emerald-400" />
+            <div>
+              <h3 className="text-sm font-bold text-white">Retenue de Garantie Légale (Loi 1971)</h3>
+              <p className="text-xs text-slate-400">Consignation légale de 5% libérée 1 an après la réception de chantier.</p>
             </div>
+          </div>
 
-            <div className="space-y-3">
-              <p className="text-xs text-slate-500">
-                Message pré-rédigé pour la facture <strong>{selectedInvoice.description}</strong> ({Number(selectedInvoice.amount_ttc).toFixed(2)} € TTC) :
-              </p>
-
-              <textarea
-                rows={7}
-                readOnly
-                value={getReminderText(selectedInvoice)}
-                className="w-full p-3.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl text-xs leading-relaxed font-sans focus:outline-none"
+          <div className="pt-2 flex items-center justify-between border-t border-slate-800">
+            <label className="text-xs font-semibold text-slate-300 flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={appliquerRetenueGarantie}
+                onChange={(e) => setAppliquerRetenueGarantie(e.target.checked)}
+                className="w-4 h-4 rounded text-amber-500 focus:ring-amber-500 bg-slate-950 border-slate-700"
               />
+              <span>Déduire la retenue de garantie sur cette situation</span>
+            </label>
+
+            {appliquerRetenueGarantie && (
+              <span className="text-xs font-bold text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-lg border border-amber-500/20">
+                -5% (-{montantRetenueGarantie.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €)
+              </span>
+            )}
+          </div>
+
+          <div className="p-3.5 bg-slate-950 rounded-2xl border border-slate-800/80 text-[11px] text-slate-400 space-y-1">
+            <span className="text-slate-200 font-semibold block">Mention légale insérée automatiquement :</span>
+            <p className="italic">
+              "Retenue de garantie de 5% appliquée conformément à la loi n° 71-584 du 16 juillet 1971 relative aux marchés de travaux privés."
+            </p>
+          </div>
+        </div>
+
+        {/* Récapitulatif Final des Montants */}
+        <div className="lg:col-span-6 bg-slate-900 border border-slate-800 p-6 rounded-3xl space-y-3">
+          <div className="flex justify-between text-sm text-slate-400">
+            <span>Montant des travaux du mois (Brut HT) :</span>
+            <span className="font-semibold text-white">{montantNetSituationHt.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €</span>
+          </div>
+
+          {appliquerRetenueGarantie && (
+            <div className="flex justify-between text-sm text-amber-400">
+              <span>Retenue de garantie (5%) :</span>
+              <span>- {montantRetenueGarantie.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €</span>
             </div>
+          )}
 
-            <div className="grid grid-cols-2 gap-2 pt-2">
-              <button
-                type="button"
-                onClick={copyReminder}
-                className="py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5"
-              >
-                {copiedReminder ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
-                <span>{copiedReminder ? 'Texte copié !' : 'Copier le texte'}</span>
-              </button>
+          <div className="flex justify-between text-sm text-slate-300 pt-2 border-t border-slate-800 font-medium">
+            <span>Montant Net Exigible HT :</span>
+            <span>{montantBaseApresRetenueHt.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €</span>
+          </div>
 
-              {selectedInvoice.chantiers?.clients?.phone ? (
-                <a
-                  href={`https://wa.me/${selectedInvoice.chantiers.clients.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(getReminderText(selectedInvoice))}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="py-2.5 bg-green-600 hover:bg-green-700 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5"
-                >
-                  <MessageSquare className="w-4 h-4" />
-                  <span>Envoyer par WhatsApp</span>
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  onClick={copyReminder}
-                  className="py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold"
-                >
-                  Copier pour Email
-                </button>
-              )}
+          <div className="flex justify-between text-sm text-slate-400">
+            <span>TVA calculée sur l'avancement :</span>
+            <span className="text-white">{montantTva.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €</span>
+          </div>
+
+          <div className="pt-4 border-t-2 border-slate-800 flex justify-between items-baseline">
+            <span className="text-base font-bold text-white">NET À PAYER TTC :</span>
+            <div className="text-right">
+              <span className="text-3xl font-black text-amber-400">
+                {montantTotalTtc.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €
+              </span>
+              <span className="text-xs text-slate-400 block">TTC (Situation N°{numeroSituation})</span>
             </div>
           </div>
         </div>
-      )}
+
+      </div>
+
     </div>
   );
 }
