@@ -1,361 +1,436 @@
-﻿'use client'
+﻿'use client';
 
-import { useEffect, useState, useCallback } from 'react'
-import Link from 'next/link'
-import { createClient } from '@/lib/supabase/client'
-import { useAuth } from '@/hooks/use-auth'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Loader2, Upload, Search, FileText, Filter, Trash2, Building2, Eye, Receipt } from 'lucide-react'
+import { useState, useEffect } from 'react';
+import { createBrowserClient } from '@supabase/ssr';
+import Link from 'next/link';
+import { 
+  FileText, 
+  Camera, 
+  Search, 
+  Filter, 
+  CheckCircle2, 
+  Clock, 
+  AlertTriangle, 
+  HardHat, 
+  Calendar, 
+  Download, 
+  Eye, 
+  X, 
+  Loader2,
+  Trash2,
+  RefreshCw,
+  Sparkles
+} from 'lucide-react';
 
-// ─── Types ──────────────────────────────────────────────────────────
-type DocumentStatus = 'uploaded' | 'analyzing' | 'analyzed' | 'validated' | 'error'
-type DocumentType = 'supplier_invoice' | 'customer_invoice' | 'receipt' | 'quote' | 'other'
-
-interface DocumentItem {
-  id: string
-  file_name: string
-  file_type: string | null
-  status: DocumentStatus
-  document_type: DocumentType | null
-  extracted_data: {
-    third_party_name?: string | null
-    amount_ht?: number | null
-    amount_vat?: number | null
-    amount_ttc?: number | null
-    transaction_date?: string | null
-    invoice_number?: string | null
-  } | null
-  chantiers?: { id: string; name: string } | null
-  confidence_score: number | null
-  created_at: string
-}
-
-// ─── Config UI ──────────────────────────────────────────────────────
-const statusConfig: Record<DocumentStatus, { label: string; className: string }> = {
-  uploaded: { label: 'Uploadé', className: 'bg-gray-100 text-gray-700 border-gray-200' },
-  analyzing: { label: 'Analyse IA...', className: 'bg-blue-50 text-blue-700 border-blue-200 animate-pulse' },
-  analyzed: { label: 'À vérifier', className: 'bg-amber-50 text-amber-700 border-amber-200' },
-  validated: { label: 'Validé', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  error: { label: 'Erreur IA', className: 'bg-red-50 text-red-700 border-red-200' },
-}
-
-const typeConfig: Record<DocumentType, { label: string; icon: React.ReactNode; color: string }> = {
-  supplier_invoice: { label: 'Facture Achat', icon: <FileText className="h-5 w-5" />, color: 'bg-orange-100 text-orange-600' },
-  customer_invoice: { label: 'Facture Vente', icon: <FileText className="h-5 w-5" />, color: 'bg-emerald-100 text-emerald-600' },
-  receipt: { label: 'Ticket', icon: <Receipt className="h-5 w-5" />, color: 'bg-amber-100 text-amber-600' },
-  quote: { label: 'Devis', icon: <FileText className="h-5 w-5" />, color: 'bg-blue-100 text-blue-600' },
-  other: { label: 'Autre', icon: <FileText className="h-5 w-5" />, color: 'bg-gray-100 text-gray-600' },
-}
-
-// ─── Helpers ────────────────────────────────────────────────────────
-function formatCurrency(amount: number | null | undefined): string {
-  if (amount === null || amount === undefined) return '0,00 €'
-  return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' }).format(amount)
-}
-
-function formatDate(dateString: string): string {
-  return new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(dateString))
-}
-
-// ─── Page Principale ────────────────────────────────────────────────
 export default function DocumentsPage() {
-  const { user } = useAuth()
-  const supabase = createClient()
+  const [loading, setLoading] = useState(true);
+  const [documents, setDocuments] = useState<any[]>([]);
+  const [chantiers, setChantiers] = useState<any[]>([]);
+  
+  // Filtres
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedChantier, setSelectedChantier] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'validated' | 'analyzing' | 'error'>('all');
 
-  const [documents, setDocuments] = useState<DocumentItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [deletingId, setDeletingId] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<string>('all')
-  const [typeFilter, setTypeFilter] = useState<string>('all')
+  // Modal d'aperçu
+  const [selectedDoc, setSelectedDoc] = useState<any | null>(null);
 
-  // Séparation stricte de la logique de fetch
-  const fetchDocuments = useCallback(async () => {
-    if (!user) return
-    setLoading(true)
-    setError(null)
+  const supabase = createBrowserClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co',
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key'
+  );
 
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  async function loadData() {
     try {
-      const { data: profile, error: profileError } = await supabase
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+
+      const { data: profile } = await supabase
         .from('profiles')
         .select('organization_id')
         .eq('id', user.id)
-        .single()
+        .single();
 
-      if (profileError) throw profileError
+      if (!profile?.organization_id) return;
 
-      if (!profile?.organization_id) {
-        setDocuments([])
-        return
-      }
+      const [docsRes, chantiersRes] = await Promise.all([
+        supabase
+          .from('documents')
+          .select('*, chantiers(id, name)')
+          .eq('organization_id', profile.organization_id)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('chantiers')
+          .select('id, name')
+          .eq('organization_id', profile.organization_id)
+          .order('name', { ascending: true })
+      ]);
 
-      const { data, error: docsError } = await supabase
-        .from('documents')
-        .select(`
-          *,
-          chantiers (id, name)
-        `)
-        .eq('organization_id', profile.organization_id)
-        .order('created_at', { ascending: false })
-
-      if (docsError) throw docsError
-      setDocuments((data as DocumentItem[]) || [])
-    } catch (err: unknown) {
-      console.error('Erreur chargement documents:', err)
-      setError(err instanceof Error ? err.message : 'Impossible de charger les documents')
+      if (docsRes.data) setDocuments(docsRes.data);
+      if (chantiersRes.data) setChantiers(chantiersRes.data);
+    } catch (err) {
+      console.error(err);
     } finally {
-      setLoading(false)
-    }
-  }, [user, supabase])
-
-  useEffect(() => {
-    fetchDocuments()
-  }, [fetchDocuments])
-
-  // Logique de suppression sortie de la boucle de rendu et sécurisée
-  const handleDeleteDocument = async (e: React.MouseEvent, id: string, name: string) => {
-    e.preventDefault() // Empêche le clic de déclencher le <Link> parent
-    e.stopPropagation()
-
-    const ok = window.confirm(`Supprimer définitivement ce document et toutes les transactions comptables associées ?\n\nFichier : ${name}`)
-    if (!ok) return
-
-    setDeletingId(id)
-    try {
-      // 1. Supprimer les transactions liées (vérifiez si vous avez "ON DELETE CASCADE" en base, sinon c'est obligatoire)
-      await supabase.from('transactions').delete().eq('document_id', id)
-      // 2. Supprimer le document
-      const { error } = await supabase.from('documents').delete().eq('id', id)
-      
-      if (error) throw error
-      
-      // 3. Mise à jour optimiste du state (pas de window.reload ignoble)
-      setDocuments(prev => prev.filter(doc => doc.id !== id))
-    } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Erreur lors de la suppression du document')
-    } finally {
-      setDeletingId(null)
+      setLoading(false);
     }
   }
 
-  // Filtrage optimisé
-  const filteredDocuments = documents.filter((doc) => {
-    const q = search.toLowerCase()
+  // Filtrage
+  const filteredDocs = documents.filter((doc) => {
+    const supplier = doc.extracted_data?.supplier || doc.extracted_data?.third_party_name || '';
+    const fileName = doc.file_name || '';
+    const chantierName = doc.chantiers?.name || '';
+
     const matchesSearch =
-      !q ||
-      doc.file_name.toLowerCase().includes(q) ||
-      (doc.extracted_data?.third_party_name || '').toLowerCase().includes(q) ||
-      (doc.extracted_data?.invoice_number || '').toLowerCase().includes(q) ||
-      (doc.chantiers?.name || '').toLowerCase().includes(q)
+      supplier.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      fileName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      chantierName.toLowerCase().includes(searchQuery.toLowerCase());
 
-    const matchesStatus = statusFilter === 'all' || doc.status === statusFilter
-    const matchesType = typeFilter === 'all' || doc.document_type === typeFilter
+    if (!matchesSearch) return false;
+    if (selectedChantier !== 'all' && doc.chantier_id !== selectedChantier) return false;
+    
+    if (statusFilter === 'validated' && !(doc.status === 'analyzed' || doc.status === 'validated')) return false;
+    if (statusFilter === 'analyzing' && doc.status !== 'analyzing' && doc.status !== 'uploaded') return false;
+    if (statusFilter === 'error' && doc.status !== 'error') return false;
 
-    return matchesSearch && matchesStatus && matchesType
-  })
+    return true;
+  });
 
   // KPIs
-  const totalDocs = documents.length
-  const validatedDocs = documents.filter((d) => d.status === 'validated').length
-  const pendingDocs = documents.filter((d) => ['uploaded', 'analyzing', 'analyzed'].includes(d.status)).length
+  const totalCount = documents.length;
+  const validatedCount = documents.filter((d) => d.status === 'analyzed' || d.status === 'validated').length;
+  const pendingCount = documents.filter((d) => d.status === 'uploaded' || d.status === 'analyzing').length;
+  const totalVatExtracted = documents.reduce((sum, d) => sum + (Number(d.extracted_data?.vat_amount) || 0), 0);
+
+  if (loading) {
+    return (
+      <div className="py-24 flex flex-col items-center justify-center gap-3">
+        <Loader2 className="w-8 h-8 text-emerald-600 animate-spin" />
+        <p className="text-sm text-slate-500">Ouverture de votre classeur numérique...</p>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6 p-4 sm:p-6 max-w-7xl mx-auto">
-      {/* En-tête */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="space-y-6 p-4 md:p-8 max-w-7xl mx-auto">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Documents & Justificatifs</h1>
-          <p className="text-sm text-gray-500">Centralisez vos factures et tickets. L'IA extrait la comptabilité.</p>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white flex items-center gap-2.5">
+            <FileText className="w-7 h-7 text-emerald-600" />
+            Classeur & Justificatifs Scannés
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Tous vos tickets, factures fournisseurs et reçus extraits par l&apos;IA et archivés.
+          </p>
         </div>
-        <Link href="/documents/upload">
-          <Button className="bg-amber-600 hover:bg-amber-700 text-white gap-2 shadow-sm">
-            <Upload className="h-4 w-4" />
-            Nouveau document
-          </Button>
+
+        <Link
+          href="/documents/upload"
+          className="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold shadow-sm transition-all"
+        >
+          <Camera className="w-4 h-4" />
+          <span>Scanner un ticket</span>
         </Link>
       </div>
 
-      {/* Stats rapides */}
-      {!loading && totalDocs > 0 && (
-        <div className="grid grid-cols-3 gap-4">
-          <div className="bg-white rounded-xl border p-4 shadow-sm">
-            <p className="text-sm text-gray-500 font-medium">Total Documents</p>
-            <p className="text-2xl font-bold text-gray-900 mt-1">{totalDocs}</p>
+      {/* 4 KPIs Documents */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <span className="text-xs text-slate-500 block">Total Pièces Numérisées</span>
+          <span className="text-2xl font-bold text-slate-900 dark:text-white mt-1 block">
+            {totalCount}
+          </span>
+          <span className="text-xs text-slate-400 block mt-1">Archivées au coffre-fort</span>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <span className="text-xs text-slate-500 block">Extraits & Validés par IA</span>
+          <span className="text-2xl font-bold text-emerald-600 mt-1 block">
+            {validatedCount}
+          </span>
+          <span className="text-xs text-slate-400 block mt-1">Données prêtes pour le FEC</span>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <span className="text-xs text-slate-500 block">En Cours d&apos;Analyse</span>
+          <span className={`text-2xl font-bold mt-1 block ${pendingCount > 0 ? 'text-amber-500' : 'text-slate-400'}`}>
+            {pendingCount}
+          </span>
+          <span className="text-xs text-slate-400 block mt-1">Traitement Gemini en cours</span>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-sm">
+          <span className="text-xs text-slate-500 block">TVA Détectée & Sauvée</span>
+          <span className="text-2xl font-bold text-blue-600 mt-1 block">
+            {totalVatExtracted.toLocaleString('fr-FR', { minimumFractionDigits: 2 })} €
+          </span>
+          <span className="text-xs text-slate-400 block mt-1">Total TVA déductible</span>
+        </div>
+      </div>
+
+      {/* Barre de Recherche & Filtres */}
+      <div className="flex flex-col md:flex-row justify-between items-center gap-3">
+        <div className="flex flex-col sm:flex-row items-center gap-2 w-full md:w-auto">
+          {/* Recherche */}
+          <div className="relative w-full sm:w-72">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Rechercher fournisseur, ticket..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full pl-9 pr-4 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
           </div>
-          <div className="bg-white rounded-xl border p-4 shadow-sm">
-            <p className="text-sm text-gray-500 font-medium">À vérifier / En cours</p>
-            <p className="text-2xl font-bold text-amber-600 mt-1">{pendingDocs}</p>
-          </div>
-          <div className="bg-white rounded-xl border p-4 shadow-sm">
-            <p className="text-sm text-gray-500 font-medium">Traités & Validés</p>
-            <p className="text-2xl font-bold text-emerald-600 mt-1">{validatedDocs}</p>
-          </div>
+
+          {/* Filtre Chantier */}
+          <select
+            value={selectedChantier}
+            onChange={(e) => setSelectedChantier(e.target.value)}
+            className="w-full sm:w-auto px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-500"
+          >
+            <option value="all">🏗️ Tous les chantiers</option>
+            {chantiers.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Filtres Statut */}
+        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => setStatusFilter('all')}
+            className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+              statusFilter === 'all'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Tous ({documents.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter('validated')}
+            className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+              statusFilter === 'validated'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Validés ({validatedCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setStatusFilter('analyzing')}
+            className={`flex-1 sm:flex-none px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+              statusFilter === 'analyzing'
+                ? 'bg-amber-500 text-white shadow-sm'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            En traitement ({pendingCount})
+          </button>
+        </div>
+      </div>
+
+      {/* Grille des Justificatifs */}
+      {filteredDocs.length === 0 ? (
+        <div className="bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-800 rounded-2xl p-12 text-center space-y-3">
+          <FileText className="w-12 h-12 text-slate-400 mx-auto" />
+          <p className="text-slate-700 dark:text-slate-300 font-medium">Aucun justificatif trouvé</p>
+          <p className="text-xs text-slate-400">Prenez en photo votre premier ticket de caisse.</p>
+          <Link
+            href="/documents/upload"
+            className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold"
+          >
+            <Camera className="w-4 h-4" />
+            <span>Scanner maintenant</span>
+          </Link>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+          {filteredDocs.map((doc) => {
+            const supplier = doc.extracted_data?.supplier || doc.extracted_data?.third_party_name || 'Ticket BTP';
+            const amountTtc = Number(doc.extracted_data?.amount_ttc) || 0;
+            const amountHt = Number(doc.extracted_data?.amount_ht) || 0;
+            const vat = Number(doc.extracted_data?.vat_amount) || 0;
+
+            return (
+              <div
+                key={doc.id}
+                onClick={() => setSelectedDoc(doc)}
+                className="group cursor-pointer bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-500 dark:hover:border-emerald-500 rounded-2xl p-4 shadow-sm transition-all flex flex-col justify-between space-y-3"
+              >
+                <div>
+                  <div className="flex justify-between items-start gap-2">
+                    <div className="flex items-center gap-2 truncate">
+                      <div className="p-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 rounded-xl flex-shrink-0">
+                        <FileText className="w-4 h-4" />
+                      </div>
+                      <div className="truncate">
+                        <h3 className="font-bold text-slate-900 dark:text-white text-sm truncate group-hover:text-emerald-600 transition-colors">
+                          {supplier}
+                        </h3>
+                        <span className="text-[11px] text-slate-400 block font-mono">
+                          {doc.created_at ? new Date(doc.created_at).toLocaleDateString('fr-FR') : '-'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {doc.status === 'analyzed' || doc.status === 'validated' ? (
+                      <span className="p-1 text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 rounded-lg">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      </span>
+                    ) : (
+                      <span className="p-1 text-amber-500 bg-amber-50 dark:bg-amber-950/40 rounded-lg">
+                        <Clock className="w-3.5 h-3.5" />
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Chantier rattaché */}
+                  <div className="mt-3">
+                    {doc.chantiers?.name ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded-md truncate max-w-full">
+                        <HardHat className="w-3 h-3 flex-shrink-0" />
+                        <span className="truncate">{doc.chantiers.name}</span>
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-slate-400 italic">Sans chantier spécifique</span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Footer Carte Justificatif */}
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex justify-between items-center text-xs">
+                  <div>
+                    <span className="text-slate-400 text-[10px] block">Montant TTC</span>
+                    <span className="font-bold text-slate-900 dark:text-white text-sm font-mono">
+                      {amountTtc > 0 ? `${amountTtc.toFixed(2)} €` : 'À vérifier'}
+                    </span>
+                  </div>
+
+                  {vat > 0 && (
+                    <div className="text-right">
+                      <span className="text-slate-400 text-[10px] block">TVA déduite</span>
+                      <span className="font-semibold text-emerald-600 text-xs font-mono">
+                        +{vat.toFixed(2)} €
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
-      {/* Barre de filtres */}
-      <div className="bg-white rounded-xl border p-4 shadow-sm flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-          <Input
-            placeholder="Chercher un fournisseur, n° de pièce, chantier..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="pl-9"
-          />
-        </div>
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[180px]">
-            <Filter className="h-4 w-4 mr-2 text-gray-400" />
-            <SelectValue placeholder="Statut" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Tous les statuts</SelectItem>
-            <SelectItem value="uploaded">Uploadé</SelectItem>
-            <SelectItem value="analyzing">Analyse IA...</SelectItem>
-            <SelectItem value="analyzed">À vérifier</SelectItem>
-            <SelectItem value="validated">Validé</SelectItem>
-            <SelectItem value="error">Erreur</SelectItem>
-          </SelectContent>
-        </Select>
-        <Select value={typeFilter} onValueChange={setTypeFilter}>
-          <SelectTrigger className="w-full sm:w-[180px]">
-            <SelectValue placeholder="Type" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">Tous les types</SelectItem>
-            <SelectItem value="supplier_invoice">Facture Achat</SelectItem>
-            <SelectItem value="customer_invoice">Facture Vente</SelectItem>
-            <SelectItem value="receipt">Ticket</SelectItem>
-            <SelectItem value="quote">Devis</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-
-      {/* Contenu principal */}
-      <div className="bg-white rounded-xl border shadow-sm overflow-hidden">
-        {loading ? (
-          <div className="flex flex-col items-center justify-center py-20">
-            <Loader2 className="h-8 w-8 animate-spin text-amber-600 mb-4" />
-            <span className="text-gray-500">Chargement de vos documents...</span>
-          </div>
-        ) : error ? (
-          <div className="p-12 text-center space-y-4">
-            <div className="bg-red-50 text-red-700 p-4 rounded-lg inline-block">{error}</div>
-            <Button variant="outline" onClick={fetchDocuments}>Réessayer</Button>
-          </div>
-        ) : totalDocs === 0 ? (
-          <div className="p-16 text-center space-y-4">
-            <div className="w-16 h-16 bg-amber-50 rounded-full flex items-center justify-center mx-auto">
-              <Upload className="h-8 w-8 text-amber-600" />
+      {/* 🔍 Modal de Consultation & Audit du Document */}
+      {selectedDoc && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-emerald-600" />
+                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                  Détail de la Pièce Justificative
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedDoc(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
-            <h3 className="text-lg font-bold text-gray-900">Aucun document importé</h3>
-            <p className="text-gray-500 max-w-md mx-auto">Prenez en photo vos tickets de caisse ou importez vos factures PDF. Notre IA se charge d'en extraire les données comptables.</p>
-            <Link href="/documents/upload">
-              <Button className="bg-amber-600 hover:bg-amber-700 text-white mt-4">Importer mon premier document</Button>
-            </Link>
-          </div>
-        ) : filteredDocuments.length === 0 ? (
-          <div className="p-12 text-center text-gray-500">
-            Aucun document ne correspond à vos critères de recherche.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-gray-50 border-b text-xs text-gray-500 uppercase tracking-wider">
-                <tr>
-                  <th className="px-4 py-3">Fichier & Fournisseur</th>
-                  <th className="px-4 py-3">Type</th>
-                  <th className="px-4 py-3">Chantier</th>
-                  <th className="px-4 py-3">Date</th>
-                  <th className="px-4 py-3 text-right">HT / TVA</th>
-                  <th className="px-4 py-3 text-right">TTC</th>
-                  <th className="px-4 py-3 text-center">Statut</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {filteredDocuments.map((doc) => {
-                  const type = doc.document_type ? typeConfig[doc.document_type] : typeConfig.other
-                  const status = statusConfig[doc.status]
-                  
-                  // Calculs intelligents des montants
-                  const ttc = doc.extracted_data?.amount_ttc || 0
-                  const ht = doc.extracted_data?.amount_ht ?? (ttc ? ttc / 1.2 : 0)
-                  const vat = doc.extracted_data?.amount_vat ?? (ttc ? ttc - ht : 0)
 
-                  return (
-                    <tr key={doc.id} className="hover:bg-gray-50/80 transition-colors group">
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-3">
-                          <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${type.color}`}>
-                            {type.icon}
-                          </div>
-                          <div className="min-w-0">
-                            <p className="font-semibold text-gray-900 truncate">
-                              {doc.extracted_data?.third_party_name || doc.file_name}
-                            </p>
-                            <p className="text-xs text-gray-500 truncate">
-                              {doc.extracted_data?.invoice_number ? `N° ${doc.extracted_data.invoice_number}` : 'Sans numéro'}
-                            </p>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-gray-600">{type.label}</td>
-                      <td className="px-4 py-3">
-                        {doc.chantiers?.name ? (
-                          <span className="inline-flex items-center gap-1 text-xs text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                            <Building2 className="h-3 w-3" />
-                            {doc.chantiers.name}
-                          </span>
-                        ) : (
-                          <span className="text-xs text-gray-400 italic">Non rattaché</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-gray-600">
-                        {doc.extracted_data?.transaction_date ? formatDate(doc.extracted_data.transaction_date) : formatDate(doc.created_at)}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <p className="text-gray-900 font-mono text-sm">{formatCurrency(ht)}</p>
-                        <p className="text-gray-400 font-mono text-xs">+ {formatCurrency(vat)}</p>
-                      </td>
-                      <td className="px-4 py-3 text-right font-bold text-gray-900 font-mono">
-                        {formatCurrency(ttc)}
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <span className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-medium border ${status.className}`}>
-                          {status.label}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="flex items-center justify-end gap-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                          <Link href={`/documents/${doc.id}`}>
-                            <Button variant="ghost" size="sm" className="h-8 w-8 p-0 text-blue-600 hover:text-blue-700 hover:bg-blue-50">
-                              <Eye className="h-4 w-4" />
-                            </Button>
-                          </Link>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-8 w-8 p-0 text-red-600 hover:text-red-700 hover:bg-red-50"
-                            disabled={deletingId === doc.id}
-                            onClick={(e) => handleDeleteDocument(e, doc.id, doc.file_name)}
-                          >
-                            {deletingId === doc.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Image ou Aperçu */}
+              <div className="bg-slate-100 dark:bg-slate-800 rounded-2xl p-4 flex flex-col items-center justify-center min-h-[200px] overflow-hidden">
+                {selectedDoc.file_url ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={selectedDoc.file_url}
+                    alt="Ticket"
+                    className="max-h-64 object-contain rounded-lg shadow-sm"
+                  />
+                ) : (
+                  <div className="text-center space-y-2 text-slate-400">
+                    <FileText className="w-12 h-12 mx-auto" />
+                    <span className="text-xs block">{selectedDoc.file_name || 'Fichier numérisé'}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Données Extraites */}
+              <div className="space-y-3 text-xs">
+                <div>
+                  <span className="text-slate-400 block">Fournisseur Détecté :</span>
+                  <span className="font-bold text-slate-900 dark:text-white text-base">
+                    {selectedDoc.extracted_data?.supplier || selectedDoc.extracted_data?.third_party_name || 'Non spécifié'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2.5 bg-slate-50 dark:bg-slate-800 rounded-xl">
+                    <span className="text-slate-400 block">Total TTC</span>
+                    <span className="font-bold text-slate-900 dark:text-white text-sm font-mono">
+                      {(Number(selectedDoc.extracted_data?.amount_ttc) || 0).toFixed(2)} €
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 bg-slate-50 dark:bg-slate-800 rounded-xl">
+                    <span className="text-slate-400 block">Total HT</span>
+                    <span className="font-bold text-slate-900 dark:text-white text-sm font-mono">
+                      {(Number(selectedDoc.extracted_data?.amount_ht) || 0).toFixed(2)} €
+                    </span>
+                  </div>
+                </div>
+
+                <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/40 rounded-xl text-emerald-800 dark:text-emerald-300">
+                  <span className="block text-[11px]">TVA Déductible Récupérée</span>
+                  <span className="font-bold text-sm font-mono">
+                    {(Number(selectedDoc.extracted_data?.vat_amount) || 0).toFixed(2)} €
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-slate-400 block">Chantier Associé :</span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    {selectedDoc.chantiers?.name || 'Dépense générale (aucun chantier)'}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-slate-400 block">Date de la transaction :</span>
+                  <span className="font-mono text-slate-600 dark:text-slate-300">
+                    {selectedDoc.extracted_data?.date || new Date(selectedDoc.created_at).toLocaleDateString('fr-FR')}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-2 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSelectedDoc(null)}
+                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 text-white rounded-xl text-xs font-bold"
+              >
+                Fermer
+              </button>
+            </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
-  )
+  );
 }
